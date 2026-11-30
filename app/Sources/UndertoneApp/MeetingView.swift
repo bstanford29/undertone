@@ -543,15 +543,22 @@ struct MeetingView: View {
         meetings.updateTitle(trimmed)
     }
 
+    /// Takes the session Open Meetings asked for, once. The search clears so
+    /// its row shows, and a load still in flight is dropped so it cannot
+    /// replace that session when it returns.
+    static func acceptFocus(model: AppModel) -> String? {
+        guard let focus = model.meetingFocusSessionID else { return nil }
+        model.meetings.searchQuery = ""
+        model.meetings.invalidateLoads()
+        model.meetingFocusSessionID = nil
+        return focus
+    }
+
     /// Moves the list selection to the session Open Meetings asked for, or to
     /// the active session while switching is blocked. Drafts follow through
     /// `onChange(of: detailSession?.id)`, so typing is never overwritten here.
     private func syncSelection() {
-        let focus = model.meetingFocusSessionID
-        if focus != nil {
-            meetings.searchQuery = ""
-            model.meetingFocusSessionID = nil
-        }
+        let focus = Self.acceptFocus(model: model)
         let targetID = Self.syncedSelectionID(
             selectedSessionID: selectedSessionID,
             focusSessionID: focus,

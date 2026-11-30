@@ -1,5 +1,6 @@
 import XCTest
 import CoreGraphics
+import Darwin
 @testable import UndertoneApp
 
 // MARK: - Hover intent
@@ -1178,21 +1179,107 @@ private final class ManualPillClock {
     }
 }
 
+/// A stand-in engine on a Unix socket. It holds every `meeting.get` reply
+/// until the test lets it go, so a load is still out when Open Meetings lands.
+/// Any other op gets an error at once.
+private final class HeldMeetingEngine: @unchecked Sendable {
+    let path = "/tmp/undertone-held-\(UUID().uuidString).sock"
+    private let server: Int32
+    private let sessionJSON: String
+    private let gate = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var requested: [String] = []
+
+    /// `sessionJSON` is the `session` object each `meeting.get` returns.
+    init(sessionJSON: String) throws {
+        self.sessionJSON = sessionJSON
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { throw EngineClientError.system("socket") }
+        server = fd
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(path.utf8CString)
+        withUnsafeMutableBytes(of: &address.sun_path) { destination in
+            destination.initializeMemory(as: UInt8.self, repeating: 0)
+            for (index, byte) in bytes.enumerated() { destination[index] = UInt8(bitPattern: byte) }
+        }
+        let bound = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard bound == 0, listen(fd, 4) == 0 else {
+            Darwin.close(fd)
+            throw EngineClientError.system("bind")
+        }
+        DispatchQueue.global().async { [self] in self.serve() }
+    }
+
+    /// The session IDs `meeting.get` was asked for, in order.
+    var requestedSessionIDs: [String] {
+        lock.lock(); defer { lock.unlock() }
+        return requested
+    }
+
+    /// Sends one held reply.
+    func release() { gate.signal() }
+
+    func close() {
+        shutdown(server, SHUT_RDWR)
+        Darwin.close(server)
+        unlink(path)
+    }
+
+    private func serve() {
+        while true {
+            let client = accept(server, nil, nil)
+            guard client >= 0 else { return }
+            DispatchQueue.global().async { [self] in self.handle(client) }
+        }
+    }
+
+    private func handle(_ client: Int32) {
+        defer { Darwin.close(client) }
+        var request = Data()
+        var byte: UInt8 = 0
+        while Darwin.read(client, &byte, 1) == 1, byte != 10 { request.append(byte) }
+        guard let object = try? JSONSerialization.jsonObject(with: request) as? [String: Any] else { return }
+        let id = object["id"] as? Int ?? 0
+        let reply: String
+        if object["op"] as? String == "meeting.get" {
+            lock.lock()
+            requested.append(object["session_id"] as? String ?? "")
+            lock.unlock()
+            gate.wait()
+            reply = "{\"id\":\(id),\"session\":\(sessionJSON)}"
+        } else {
+            reply = "{\"id\":\(id),\"error\":{\"code\":\"bad_request\",\"message\":\"unknown op\"}}"
+        }
+        var payload = Data(reply.utf8)
+        payload.append(10)
+        payload.withUnsafeBytes { buffer in
+            if let base = buffer.baseAddress { _ = Darwin.write(client, base, buffer.count) }
+        }
+    }
+}
+
 @MainActor
 final class MeetingWaveformPillTests: XCTestCase {
     private let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
 
     // MARK: Fixtures
 
-    /// A real model outside preview mode, on a socket that does not exist.
+    /// A real model outside preview mode, on a socket that does not exist
+    /// unless a test passes a stand-in engine's.
     /// Meeting publications reach the pill through the sinks `start()` binds.
     /// Nothing here touches the microphone, the engine or the real
     /// pending-audio file.
-    private func makeModel(clock: ManualPillClock, opened: ((AppPage?) -> Void)? = nil) -> AppModel {
+    private func makeModel(clock: ManualPillClock, socketPath: String = "/dev/null/undertone-test.sock",
+                           opened: ((AppPage?) -> Void)? = nil) -> AppModel {
         let manifest = FileManager.default.temporaryDirectory
             .appendingPathComponent("undertone-pill-tests-\(UUID().uuidString)", isDirectory: true)
             .appendingPathComponent("pending.json")
-        let model = AppModel(socketPath: "/dev/null/undertone-test.sock", previewMode: false, manifestURL: manifest)
+        let model = AppModel(socketPath: socketPath, previewMode: false, manifestURL: manifest)
         model.soundsEnabled = false
         model.pillSleep = { duration in try await clock.sleep(for: duration) }
         model.onShowAppForTesting = opened ?? { _ in }
@@ -1829,5 +1916,156 @@ final class MeetingWaveformPillTests: XCTestCase {
             XCTAssertFalse(panel.isClickPointForTesting(screenPoint: corner), "Idle shadow on \(edge)")
             panel.fireCloseTimerForTesting()
         }
+    }
+
+    // MARK: Second review, finding 1: a release lays the panel out again
+
+    func testSecondReviewFinding1AReleaseAfterAHeldPressLaysOutSoStopIsWhole() async throws {
+        let clock = ManualPillClock()
+        let model = makeModel(clock: clock)
+        defer { tearDown(model, clock) }
+        var stopped: [String?] = []
+        model.meetings.syntheticStopHandlerForTesting = { [weak model] in
+            stopped.append(model?.meetings.currentSession?.sessionID)
+        }
+        startRecording(model, sessionID: "live")
+        let panel = await makePanel(model, edge: .left)
+
+        // The mouse goes down on the closed left-dock waveform and stays there.
+        let column = try XCTUnwrap(columnShown(panel, model))
+        let restSize = panel.panelFrameForTesting.size
+        let press = center(FlowBarDock.columnCapsuleRect(column, edge: .left, panelSize: restSize), panel)
+        point(panel, at: press)
+        panel.simulateMouseDownForTesting(screenPoint: press)
+
+        // The first chunk error arrives mid-press. The press holds the
+        // layout, so the panel keeps the narrow column size for now.
+        model.meetings.errorMessage = "Meeting chunk 3 retained; transcription failed. Retry to try again."
+        XCTAssertEqual(model.pillState, .meetingError("Meeting audio needs retry"))
+        await drainMain()
+        XCTAssertEqual(panel.panelFrameForTesting.size, restSize, "A press holds the layout still")
+
+        // The release lays the panel out for the error ribbon, so Stop is whole.
+        panel.simulateMouseUpForTesting(screenPoint: press)
+        let spec = try XCTUnwrap(ribbonShown(panel, model))
+        XCTAssertEqual(spec.pieces, [.glyph(.failure), .text("Meeting audio needs retry"),
+                                     .button(.openMeetings), .button(.stop)])
+        let size = panel.panelFrameForTesting.size
+        XCTAssertEqual(size, FlowBarDock.panelSize(for: .ribbon(spec), edge: .left, newNote: model.newNoteAction),
+                       "The release must lay out for the error, not keep the column")
+        let ribbon = FlowBarDock.ribbonRect(spec, edge: .left, panelSize: size)
+        XCTAssertTrue(CGRect(origin: .zero, size: size).contains(ribbon), "The ribbon, Stop included, fits the panel")
+        let stop = try buttonPoint(.stop, on: spec, panel, edge: .left)
+        XCTAssertTrue(panel.isClickPointForTesting(screenPoint: stop))
+
+        // Stop still ends the recording.
+        click(panel, at: stop)
+        XCTAssertEqual(stopped, ["live"])
+        XCTAssertEqual(model.meetings.state, .stopping)
+    }
+
+    // MARK: Second review, finding 2: Escape cancels the press it interrupts
+
+    func testSecondReviewFinding2EscapeDuringAPressOnStopCancelsTheRelease() async throws {
+        let clock = ManualPillClock()
+        let model = makeModel(clock: clock)
+        defer { tearDown(model, clock) }
+        var stopped: [String?] = []
+        model.meetings.syntheticStopHandlerForTesting = { [weak model] in
+            stopped.append(model?.meetings.currentSession?.sessionID)
+        }
+        startRecording(model, sessionID: "live")
+        let panel = await makePanel(model, edge: .bottom)
+
+        // Hover opens the ribbon, and the mouse goes down on Stop.
+        let rest = try XCTUnwrap(ribbonShown(panel, model))
+        point(panel, at: center(FlowBarDock.ribbonRect(rest, edge: .bottom, panelSize: panel.panelFrameForTesting.size), panel))
+        panel.fireOpenTimerForTesting()
+        let open = try XCTUnwrap(ribbonShown(panel, model))
+        let stop = try buttonPoint(.stop, on: open, panel, edge: .bottom)
+        point(panel, at: stop)
+        panel.simulateMouseDownForTesting(screenPoint: stop)
+
+        // Escape, from whichever app is in front, closes the ribbon and
+        // cancels the press, so letting go does nothing.
+        panel.simulateDockEscapeForTesting()
+        XCTAssertFalse(panel.isHoverOpenForTesting)
+        panel.simulateMouseUpForTesting(screenPoint: stop)
+        XCTAssertTrue(stopped.isEmpty, "A release after Escape must not end the recording")
+        XCTAssertEqual(model.meetings.state, .recording)
+
+        // The cancelled press lays the panel out for the closed waveform.
+        let closed = try XCTUnwrap(ribbonShown(panel, model))
+        XCTAssertEqual(closed.pieces, rest.pieces)
+        XCTAssertEqual(panel.panelFrameForTesting.size,
+                       FlowBarDock.panelSize(for: .ribbon(closed), edge: .bottom, newNote: model.newNoteAction))
+
+        // A fresh click on Stop still ends the recording.
+        point(panel, at: center(FlowBarDock.ribbonRect(closed, edge: .bottom, panelSize: panel.panelFrameForTesting.size), panel))
+        panel.fireOpenTimerForTesting()
+        let reopened = try XCTUnwrap(ribbonShown(panel, model))
+        click(panel, at: try buttonPoint(.stop, on: reopened, panel, edge: .bottom))
+        XCTAssertEqual(stopped, ["live"])
+    }
+
+    // MARK: Second review, finding 3: a late load never replaces the focused session
+
+    func testSecondReviewFinding3AcceptingFocusDropsALateLoadOfAnOlderMeeting() async throws {
+        let engine = try HeldMeetingEngine(sessionJSON: """
+            {"session_id":"older","title":"Earlier sync","started_at":1700000000,"status":"ended",\
+            "chunk_count":0,"chunks":[]}
+            """)
+        defer { engine.release(); engine.close() }
+        let clock = ManualPillClock()
+        var opened: [AppPage?] = []
+        let model = makeModel(clock: clock, socketPath: engine.path, opened: { opened.append($0) })
+        defer { tearDown(model, clock) }
+
+        // A meeting ended with a chunk retained, and a retry has just landed it.
+        let older = session("older", title: "Earlier sync", status: "ended", startedAt: 1_700_000_000)
+        startRecording(model, sessionID: "affected")
+        model.meetings.setSyntheticStateForTesting(.stopping, sessions: [older, session("affected")])
+        let pendingError = MeetingModel.State.error("Some meeting chunks are still pending. Retry before ending.")
+        let retained = MeetingChunk(sequence: 4, speaker: .others, path: URL(fileURLWithPath: "/dev/null"),
+                                    offset: 40, duration: 10, voiceActivity: true)
+        model.meetings.setSyntheticStateForTesting(pendingError, pendingChunks: [retained])
+        model.meetings.setSyntheticStateForTesting(pendingError, pendingChunks: [])
+        XCTAssertTrue(model.meetings.canLoadSession, "With nothing pending the list takes clicks again")
+
+        // The user picks the older meeting. Its load is still out.
+        var listSelection: String? = older.id
+        let loading = Task { await model.meetings.load(older) }
+        var waits = 0
+        while engine.requestedSessionIDs.isEmpty, waits < 500 {
+            try await Task.sleep(nanoseconds: 10_000_000)
+            waits += 1
+        }
+        XCTAssertEqual(engine.requestedSessionIDs, ["older"])
+
+        // Open Meetings on the pill, and the Meetings screen takes the focus.
+        let panel = await makePanel(model, edge: .bottom)
+        let spec = try XCTUnwrap(ribbonShown(panel, model))
+        click(panel, at: try buttonPoint(.openMeetings, on: spec, panel, edge: .bottom))
+        XCTAssertEqual(opened, [.meetings])
+        let focus = MeetingView.acceptFocus(model: model)
+        XCTAssertEqual(focus, "affected")
+        XCTAssertNil(model.meetingFocusSessionID, "Focus is taken once")
+        listSelection = MeetingView.syncedSelectionID(
+            selectedSessionID: listSelection, focusSessionID: focus,
+            currentSession: model.meetings.currentSession, canLoadSession: model.meetings.canLoadSession,
+            needsRecovery: model.meetings.needsRecovery
+        )
+        XCTAssertEqual(listSelection, "affected")
+
+        // The older load comes back late. It must not replace the focused session.
+        engine.release()
+        await loading.value
+        XCTAssertEqual(model.meetings.currentSession?.sessionID, "affected",
+                       "A load started before Open Meetings must not replace the session it focused")
+        XCTAssertEqual(MeetingView.resolvedDetailSession(
+            current: model.meetings.currentSession, selectedSessionID: listSelection,
+            canLoadSession: model.meetings.canLoadSession, needsRecovery: model.meetings.needsRecovery
+        )?.sessionID, "affected", "The detail pane shows the affected session, not Opening meeting")
+        XCTAssertTrue(model.meetings.canExportCurrent, "Export stays in reach")
     }
 }
