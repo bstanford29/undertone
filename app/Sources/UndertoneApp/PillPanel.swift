@@ -216,14 +216,29 @@ enum FlowBarState {
         case .meetingDetected(let detected):
             return .nudge(detected)
         default:
-            // Side docks stand the listening capsule on end. States that
-            // carry words stay horizontal so the words never turn.
-            if !model.pillEdge.isHorizontal, let column = FlowBarDock.column(for: model.ribbonInputs) {
+            let inputs = model.ribbonInputs(recordingHovered: open)
+            // Side docks stand the listening and at-rest recording capsules on
+            // end. States that carry words or hovered controls stay horizontal
+            // so text never rotates.
+            if !model.pillEdge.isHorizontal, let column = FlowBarDock.column(for: inputs) {
                 return .column(column)
             }
-            guard let spec = FlowBarDock.ribbon(for: model.ribbonInputs) else { return .nub }
+            guard let spec = FlowBarDock.ribbon(for: inputs) else { return .nub }
             return .ribbon(spec)
         }
+    }
+
+    /// While a meeting is in any non-idle state, or the pill is showing any
+    /// live state, the panel stays visible regardless of rest-visibility settings.
+    nonisolated static func shouldShowPanel(
+        pillState: PillState,
+        meetingState: MeetingModel.State,
+        persistent: Bool,
+        hidden: Bool
+    ) -> Bool {
+        if meetingState != .idle { return true }
+        if pillState != .idle { return true }
+        return persistent && !hidden
     }
 }
 
@@ -245,13 +260,21 @@ final class PillPanelController {
     /// Set while the drop animation runs so state updates do not fight it.
     private var isSettling = false
 
+    private enum HoverMode: Equatable {
+        case none
+        case idle
+        case recording
+    }
+
     private var intent = DockHoverIntent()
+    private var hoverMode: HoverMode = .none
     private var openTimer: DispatchWorkItem?
     private var closeTimer: DispatchWorkItem?
     /// The panel-local point the current press started at, for click routing.
     private var pressPoint: CGPoint?
 
     var panelFrameForTesting: NSRect { panel.frame }
+    var isPanelVisibleForTesting: Bool { panel.isVisible }
 
     private static let settleDuration: TimeInterval = 0.26
     private static let liftDuration: TimeInterval = 0.12
@@ -306,24 +329,39 @@ final class PillPanelController {
         model.$errorOffersRetry.sink { _ in resize() }.store(in: &subscriptions)
         model.$pendingLearningActionID.sink { _ in resize() }.store(in: &subscriptions)
         model.meetings.$lastAutoStop.sink { _ in resize() }.store(in: &subscriptions)
+        model.meetings.$state.sink { _ in resize() }.store(in: &subscriptions)
+        hoverMode = Self.hoverMode(for: model.pillState)
         update()
     }
 
     // MARK: - Placement
+
+    private static func hoverMode(for state: PillState) -> HoverMode {
+        switch state {
+        case .idle: return .idle
+        case .recording: return .recording
+        default: return .none
+        }
+    }
 
     private var viewState: FlowBarViewState {
         FlowBarState.viewState(model: model, hovered: chrome.hovered, open: intent.isOpen)
     }
 
     private func pillStateChanged(to state: PillState) {
-        // Anything but idle replaces the capsule, so the hover intent must
-        // not keep it alive underneath a ribbon.
-        if state != .idle, intent.isOpen {
-            _ = intent.forceClosed()
-            cancelHoverTimers()
-            chrome.open = false
-            chrome.hovered = nil
-            removeDockEscapeMonitors()
+        // Switching away from a hoverable mode (idle nub or recording waveform)
+        // collapses hover state. Clock ticks within `.recording` share the same
+        // hover mode so the hovered Stop ribbon stays open.
+        let nextMode = Self.hoverMode(for: state)
+        if nextMode != hoverMode {
+            hoverMode = nextMode
+            if intent.phase != .closed || chrome.open {
+                _ = intent.forceClosed()
+                cancelHoverTimers()
+                chrome.open = false
+                chrome.hovered = nil
+                removeDockEscapeMonitors()
+            }
         }
         if state == .idle { model.setPillHovered(false) }
         update()
@@ -331,8 +369,12 @@ final class PillPanelController {
 
     private func update() {
         guard let screen = dockingScreen() else { panel.orderOut(nil); return }
-        let resting = model.pillState == .idle
-        guard !resting || (model.pillPersistent && !model.pillHidden) else {
+        guard FlowBarState.shouldShowPanel(
+            pillState: model.pillState,
+            meetingState: model.meetings.state,
+            persistent: model.pillPersistent,
+            hidden: model.pillHidden
+        ) else {
             panel.orderOut(nil)
             return
         }
@@ -373,6 +415,33 @@ final class PillPanelController {
 
     private func pointerMoved(to point: CGPoint?) {
         guard dragState == nil else { return }
+        if case .recording = model.pillState {
+            model.setNudgeHovered(false)
+            model.setPillHovered(false)
+            guard let point else {
+                applyHoverEffect(intent.pointerExited())
+                return
+            }
+            if intent.isOpen {
+                applyHoverEffect(intent.pointerEntered())
+            } else {
+                let hitRect: CGRect
+                switch viewState {
+                case .column(let column):
+                    hitRect = FlowBarDock.columnCapsuleRect(column, edge: model.pillEdge, panelSize: panelSize)
+                case .ribbon(let spec):
+                    hitRect = FlowBarDock.ribbonRect(spec, edge: model.pillEdge, panelSize: panelSize)
+                default:
+                    hitRect = .zero
+                }
+                if hitRect.insetBy(dx: -2, dy: -2).contains(point) {
+                    applyHoverEffect(intent.pointerEntered())
+                } else {
+                    applyHoverEffect(intent.pointerExited())
+                }
+            }
+            return
+        }
         guard let point else {
             applyHoverEffect(intent.pointerExited())
             model.setNudgeHovered(false)
@@ -538,6 +607,12 @@ final class PillPanelController {
                 model.performRibbonAction(action)
             } else if case .listening = model.pillState {
                 model.toggleDictationFromDock()
+            } else if case .recording = model.pillState, !intent.isOpen {
+                let rect = FlowBarDock.ribbonRect(spec, edge: model.pillEdge, panelSize: panelSize)
+                if rect.insetBy(dx: -FlowBarMetrics.hitPadding, dy: -FlowBarMetrics.hitPadding).contains(point) {
+                    applyHoverEffect(intent.pointerEntered())
+                    applyHoverEffect(intent.openTimerFired())
+                }
             } else if model.canUndoPendingLearning {
                 // A click anywhere on the learned-word ribbon undoes it, as
                 // the notice did before the ribbon.
@@ -546,7 +621,12 @@ final class PillPanelController {
         case .column(let column):
             let rect = FlowBarDock.columnCapsuleRect(column, edge: model.pillEdge, panelSize: panelSize)
             if rect.insetBy(dx: -FlowBarMetrics.hitPadding, dy: -FlowBarMetrics.hitPadding).contains(point) {
-                model.toggleDictationFromDock()
+                if case .listening = model.pillState {
+                    model.toggleDictationFromDock()
+                } else if case .recording = model.pillState {
+                    applyHoverEffect(intent.pointerEntered())
+                    applyHoverEffect(intent.openTimerFired())
+                }
             }
         case .nub:
             // A click on the nub opens the capsule without waiting out the
@@ -998,10 +1078,11 @@ struct FlowBarDockView: View {
         .place(rect, in: panelSize)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(ribbonAccessibilityLabel)
+        .recordingAccessibility(for: model.pillState) { model.performRibbonAction(.stop) }
     }
 
-    /// The side-dock listening capsule: dot on top, waveform running down,
-    /// lock below. Command's chip sits beside it, reading left to right.
+    /// The side-dock vertical capsule: listening stacks dot, waveform, and
+    /// optional lock; at-rest meeting recording runs only the waveform down.
     @ViewBuilder
     private func columnView(_ column: ColumnSpec, panelSize: CGSize) -> some View {
         let rect = FlowBarDock.columnCapsuleRect(column, edge: edge, panelSize: panelSize)
@@ -1010,7 +1091,7 @@ struct FlowBarDockView: View {
             ForEach(Array(zip(column.pieces, column.pieceFrames).enumerated()), id: \.offset) { _, item in
                 Group {
                     if item.0 == .waveform {
-                        FlowingWaveform(level: model.listeningLevel, isHorizontal: false)
+                        FlowingWaveform(level: model.waveformLevel, isHorizontal: false)
                     } else {
                         pieceView(item.0)
                     }
@@ -1024,6 +1105,7 @@ struct FlowBarDockView: View {
         .place(rect, in: panelSize)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(ribbonAccessibilityLabel)
+        .recordingAccessibility(for: model.pillState) { model.performRibbonAction(.stop) }
         if let label = FlowBarDock.columnLabelRect(column, edge: edge, panelSize: panelSize) {
             pieceView(.commandChip)
                 .frame(width: label.width, height: label.height)
@@ -1033,26 +1115,16 @@ struct FlowBarDockView: View {
     }
 
     private var ribbonAccessibilityLabel: String {
-        switch model.pillState {
-        case .listening: return model.dictationLocked ? "Dictating, locked" : "Dictating"
-        case .working: return "Cleaning up"
-        case .inserted(let ms): return "Inserted in \(TimeText.spokenDuration(milliseconds: ms))"
-        case .guarded: return "Kept raw"
-        case .error(let message): return message
-        case .notice(let message): return message
-        case .recording(let elapsed): return "Recording, \(FlowBarDock.timerText(elapsed))"
-        case .idle, .meetingDetected: return "Undertone"
-        }
+        FlowBarDock.ribbonAccessibilityLabel(for: model.pillState, locked: model.dictationLocked)
     }
 
     @ViewBuilder
     private func pieceView(_ piece: RibbonPiece) -> some View {
         switch piece {
-        case .dot(let dot):
-            PulsingDot(color: dot == .listening ? FlowBarPalette.cyan : FlowBarPalette.recordingRed,
-                       glow: dot == .listening)
+        case .dot:
+            PulsingDot(color: FlowBarPalette.cyan, glow: true)
         case .waveform:
-            FlowingWaveform(level: model.listeningLevel)
+            FlowingWaveform(level: model.waveformLevel)
         case .glyph(let glyph):
             glyphView(glyph)
         case .spinner:
@@ -1082,13 +1154,6 @@ struct FlowBarDockView: View {
                 .accessibilityLabel("Command mode")
         case .button(let action):
             ribbonButton(action)
-        case .meters:
-            VStack(alignment: .leading, spacing: 3) {
-                meterRow("Me", level: model.meetings.microphoneLevel, tint: FlowBarPalette.cyan)
-                meterRow("All", level: model.meetings.systemAudioLevel, tint: FlowBarPalette.glyph)
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Me and Others audio levels")
         }
     }
 
@@ -1127,6 +1192,7 @@ struct FlowBarDockView: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(action.accessibilityLabel)
                 .accessibilityAddTraits(.isButton)
+                .accessibilityAction { model.performRibbonAction(action) }
         } else {
             HStack(spacing: RibbonMetrics.keyGap) {
                 Text(action.title)
@@ -1146,25 +1212,7 @@ struct FlowBarDockView: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(action.accessibilityLabel)
             .accessibilityAddTraits(.isButton)
-        }
-    }
-
-    @ViewBuilder
-    private func meterRow(_ label: String, level: Double, tint: Color) -> some View {
-        HStack(spacing: RibbonMetrics.meterGap) {
-            Text(label)
-                .font(.system(size: 9, design: .monospaced))
-                .foregroundStyle(FlowBarPalette.keyText)
-                .lineLimit(1)
-                .fixedSize()
-                .frame(width: RibbonMetrics.meterLabel, alignment: .leading)
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.15))
-                Capsule().fill(tint)
-                    .frame(width: RibbonMetrics.meterTrack * MeterScale.visual(level))
-            }
-            .frame(width: RibbonMetrics.meterTrack, height: 3)
-            .animation(.easeOut(duration: 0.12), value: level)
+            .accessibilityAction { model.performRibbonAction(action) }
         }
     }
 
@@ -1286,6 +1334,20 @@ private extension View {
     func place(_ rect: CGRect, in panelSize: CGSize) -> some View {
         frame(width: rect.width, height: rect.height)
             .offset(x: rect.minX, y: panelSize.height - rect.maxY)
+    }
+
+    /// Exposes the elapsed time as the accessibility value and Stop as an
+    /// accessibility action whenever the pill is recording a meeting, so
+    /// VoiceOver can inspect and end capture without hovering.
+    @ViewBuilder
+    func recordingAccessibility(for state: PillState, onStop: @escaping () -> Void) -> some View {
+        if let value = FlowBarDock.ribbonAccessibilityValue(for: state) {
+            self
+                .accessibilityValue(value)
+                .accessibilityAction(named: RibbonAction.stop.accessibilityLabel, onStop)
+        } else {
+            self
+        }
     }
 }
 

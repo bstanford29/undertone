@@ -104,6 +104,39 @@ final class PillPlacementTests: XCTestCase {
         XCTAssertEqual(right.height, 148, "124 of capsule plus shadow room above and below")
         XCTAssertEqual(right.maxX, screen.maxX, accuracy: 0.0001)
     }
+
+    func testMeetingStatesClampInsideScreenOnAllFourEdges() {
+        let restRecording = FlowBarDock.RibbonInputs(pillState: .recording(elapsed: 724), recordingHovered: false)
+        let hoverRecording = FlowBarDock.RibbonInputs(pillState: .recording(elapsed: 724), recordingHovered: true)
+        let meetingInputs: [FlowBarDock.RibbonInputs] = [
+            restRecording,
+            hoverRecording,
+            FlowBarDock.RibbonInputs(pillState: .meetingStatus(.preparing)),
+            FlowBarDock.RibbonInputs(pillState: .meetingStatus(.savingAudio)),
+            FlowBarDock.RibbonInputs(pillState: .meetingStatus(.writingNotes)),
+            FlowBarDock.RibbonInputs(pillState: .meetingError("Screen Recording permission needed")),
+        ]
+
+        for edge in PillEdge.allCases {
+            for inputs in meetingInputs {
+                let viewState: FlowBarViewState
+                if !edge.isHorizontal, let column = FlowBarDock.column(for: inputs) {
+                    viewState = .column(column)
+                } else if let ribbon = FlowBarDock.ribbon(for: inputs) {
+                    viewState = .ribbon(ribbon)
+                } else {
+                    XCTFail("Expected a meeting view state for \(inputs.pillState)")
+                    continue
+                }
+                let size = FlowBarDock.panelSize(for: viewState, edge: edge)
+                for offset in [0.0, 0.5, 1.0] {
+                    let frame = PillPlacement.frame(size: size, edge: edge, offset: offset, inset: 0, in: screen)
+                    XCTAssertTrue(screen.contains(frame),
+                                  "\(inputs.pillState) (hovered=\(inputs.recordingHovered)) clamped on \(edge) at offset \(offset)")
+                }
+            }
+        }
+    }
 }
 
 final class PillDropZoneTests: XCTestCase {

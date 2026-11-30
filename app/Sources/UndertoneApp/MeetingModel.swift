@@ -142,6 +142,9 @@ final class MeetingModel: ObservableObject {
     private var activeLoadToken: UUID?
 
     var hasPendingRecovery: Bool { !pending.isEmpty }
+    /// Matches the old floating panel's recovery cases: an unended recording
+    /// session or retained chunks waiting for retry.
+    var needsRecovery: Bool { currentSession?.status == "recording" || pendingCount > 0 }
     var canLoadSession: Bool {
         MeetingLifecyclePolicy.canLoadSession(isCapturing: state.isBusy,
                                                pendingCount: pending.count,
@@ -255,6 +258,29 @@ final class MeetingModel: ObservableObject {
         lastAutoStop = AutoStop(title: title, at: Date(), reason: "preview")
     }
 
+    /// Preview only: sets synthetic audio levels so the recording waveform
+    /// renders active speech bars without touching the microphone.
+    func setPreviewAudioLevels(microphone: Double, system: Double) {
+        guard previewMode else { return }
+        microphoneLevel = microphone.isFinite ? min(1, max(0, microphone)) : 0
+        systemAudioLevel = system.isFinite ? min(1, max(0, system)) : 0
+    }
+
+    /// Clears a non-recovery `.error` state once the user opens Meetings to
+    /// inspect it, keeping `errorMessage` visible in the Meetings window.
+    func acknowledgeErrorIfIdle() {
+        guard case .error = state, !needsRecovery else { return }
+        state = .idle
+    }
+
+    /// Scales the louder of the two meeting RMS levels to match dictation's
+    /// waveform curve (`AudioRecorder.rms` multiplies linear RMS by 4).
+    nonisolated static func waveformLevel(microphone: Double, system: Double) -> Double {
+        let mic = microphone.isFinite ? max(0, microphone) : 0
+        let sys = system.isFinite ? max(0, system) : 0
+        return min(1, max(mic, sys) * 4)
+    }
+
     /// Starts a new session under the title of the call that auto-stopped.
     func resumeLast() {
         guard let last = lastAutoStop else { return }
@@ -296,7 +322,9 @@ final class MeetingModel: ObservableObject {
                 return
             }
             guard let sessionID = currentSession?.sessionID else {
-                state = .error("Meeting session is missing")
+                let message = "Meeting session is missing"
+                state = .error(message)
+                errorMessage = message
                 return
             }
             state = .summarizing
@@ -551,7 +579,9 @@ final class MeetingModel: ObservableObject {
                       self.pending.isEmpty else { return }
                 let response = try await engine.request(op: "meeting.end", fields: ["session_id": .string(exportSessionID)])
                 guard self.currentSession?.sessionID == exportSessionID, self.pending.isEmpty else {
-                    self.errorMessage = "Export finished without clearing pending audio."
+                    let message = "Export finished without clearing pending audio."
+                    self.state = .error(message)
+                    self.errorMessage = message
                     return
                 }
                 currentSession = session(from: response) ?? currentSession

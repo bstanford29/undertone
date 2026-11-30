@@ -272,9 +272,35 @@ final class RibbonContentTests: XCTestCase {
                        [.glyph(.failure), .text("Microphone unavailable")])
     }
 
-    func testRecordingShowsTheRedDotTimerMetersAndStop() {
-        XCTAssertEqual(ribbon(.recording(elapsed: 12 * 60 + 4))?.pieces,
-                       [.dot(.recording), .mono("12:04", reserve: "00:00"), .meters, .button(.stop)])
+    func testRecordingAtRestShowsOnlyTheWaveformAndRevealsClockAndStopOnHover() {
+        XCTAssertEqual(ribbon(.recording(elapsed: 12 * 60 + 4))?.pieces, [.waveform])
+        XCTAssertEqual(ribbon(.recording(elapsed: 12 * 60 + 4)) { $0.recordingHovered = true }?.pieces,
+                       [.waveform, .mono("12:04", reserve: "00:00"), .button(.stop)])
+    }
+
+    func testMeetingLifecycleStatesDrawSpinnerAndLabel() {
+        XCTAssertEqual(ribbon(.meetingStatus(.preparing))?.pieces, [.spinner, .text("Preparing meeting")])
+        XCTAssertEqual(ribbon(.meetingStatus(.savingAudio))?.pieces, [.spinner, .text("Saving audio")])
+        XCTAssertEqual(ribbon(.meetingStatus(.writingNotes))?.pieces, [.spinner, .text("Writing notes")])
+    }
+
+    func testMeetingProblemDrawsFailureMessageAndOpenMeetingsButton() {
+        let message = "Meeting audio needs retry"
+        XCTAssertEqual(ribbon(.meetingError(message))?.pieces,
+                       [.glyph(.failure), .text(message), .button(.openMeetings)])
+        XCTAssertEqual(RibbonAction.openMeetings.title, "Open Meetings")
+        XCTAssertNil(RibbonAction.openMeetings.shortcut)
+        XCTAssertFalse(RibbonAction.openMeetings.isSolid)
+    }
+
+    func testVoiceOverReadsRecordingMeetingWithElapsedValue() {
+        let state = PillState.recording(elapsed: 12 * 60 + 4)
+        XCTAssertEqual(FlowBarDock.ribbonAccessibilityLabel(for: state), "Recording meeting")
+        XCTAssertEqual(FlowBarDock.ribbonAccessibilityValue(for: state), "12:04")
+        XCTAssertEqual(FlowBarDock.ribbonAccessibilityLabel(for: .meetingStatus(.preparing)), "Preparing meeting")
+        XCTAssertEqual(FlowBarDock.ribbonAccessibilityLabel(for: .meetingStatus(.savingAudio)), "Saving audio")
+        XCTAssertEqual(FlowBarDock.ribbonAccessibilityLabel(for: .meetingStatus(.writingNotes)), "Writing notes")
+        XCTAssertNil(FlowBarDock.ribbonAccessibilityValue(for: .meetingStatus(.writingNotes)))
     }
 
     func testANoticeIsACheckAndItsWords() {
@@ -418,7 +444,12 @@ final class RibbonGeometryTests: XCTestCase {
         let specs: [RibbonSpec] = [
             RibbonSpec([.commandChip, .glyph(.lock), .waveform]),
             RibbonSpec([.glyph(.failure), .text("Couldn't type into Messages. Text saved."), .button(.insertAgain)]),
-            RibbonSpec([.dot(.recording), .mono("12:04", reserve: "00:00"), .meters, .button(.stop)]),
+            RibbonSpec([.waveform]),
+            RibbonSpec([.waveform, .mono("12:04", reserve: "00:00"), .button(.stop)]),
+            RibbonSpec([.spinner, .text("Preparing meeting")]),
+            RibbonSpec([.spinner, .text("Saving audio")]),
+            RibbonSpec([.spinner, .text("Writing notes")]),
+            RibbonSpec([.glyph(.failure), .text("Meeting audio needs retry"), .button(.openMeetings)]),
         ]
         let bounds = { (size: CGSize) in CGRect(origin: .zero, size: size) }
         for edge in PillEdge.allCases {
@@ -549,6 +580,20 @@ final class SideDockTests: XCTestCase {
         XCTAssertEqual(column { $0.locked = true }?.pieces, [.dot(.listening), .waveform, .glyph(.lock)])
         XCTAssertNil(FlowBarDock.column(for: FlowBarDock.RibbonInputs(pillState: .inserted(totalMS: 742))),
                      "States with words stay horizontal ribbons")
+    }
+
+    func testRecordingOnASideDockIsWaveformColumnAtRestAndRibbonOnHover() {
+        let restInputs = FlowBarDock.RibbonInputs(pillState: .recording(elapsed: 42), recordingHovered: false)
+        let column = FlowBarDock.column(for: restInputs)
+        XCTAssertEqual(column?.pieces, [.waveform])
+        XCTAssertEqual(column?.commandLabel, false)
+        XCTAssertEqual(column?.size.width, 36)
+        XCTAssertEqual(column?.capsuleLength, 12 + FlowingWaveform.blockLength + 12)
+
+        let hoverInputs = FlowBarDock.RibbonInputs(pillState: .recording(elapsed: 42), recordingHovered: true)
+        XCTAssertNil(FlowBarDock.column(for: hoverInputs), "Hovered recording opens inward as a horizontal ribbon")
+        XCTAssertEqual(FlowBarDock.ribbon(for: hoverInputs)?.pieces,
+                       [.waveform, .mono("0:42", reserve: "0:00"), .button(.stop)])
     }
 
     func testTheColumnIs36WideAndAsTallAsItsPieces() {
@@ -1065,5 +1110,159 @@ final class DoubleTapLockSettingTests: XCTestCase {
         XCTAssertEqual(state.release(at: 0.1), .stopAfterDelay)
         _ = state.press(at: 0.2)
         XCTAssertTrue(state.locked)
+    }
+}
+
+// MARK: - Meeting waveform pill
+
+@MainActor
+final class MeetingWaveformPillTests: XCTestCase {
+    func testStopIsHitOnlyInTheHoveredRecordingRibbon() {
+        let elapsed: TimeInterval = 12 * 60 + 4
+        let restSpec = FlowBarDock.ribbon(for: FlowBarDock.RibbonInputs(
+            pillState: .recording(elapsed: elapsed), recordingHovered: false
+        ))!
+        let hoverSpec = FlowBarDock.ribbon(for: FlowBarDock.RibbonInputs(
+            pillState: .recording(elapsed: elapsed), recordingHovered: true
+        ))!
+
+        for edge in PillEdge.allCases {
+            // At rest, no point inside the waveform ribbon hits Stop.
+            let restPanel = FlowBarDock.panelSize(for: .ribbon(restSpec), edge: edge)
+            let restRect = FlowBarDock.ribbonRect(restSpec, edge: edge, panelSize: restPanel)
+            for fraction in [0.1, 0.5, 0.9] {
+                let point = CGPoint(x: restRect.minX + restRect.width * fraction, y: restRect.midY)
+                XCTAssertNil(FlowBarDock.ribbonAction(at: point, spec: restSpec, edge: edge, panelSize: restPanel))
+            }
+
+            // On hover, the Stop button frame hits `.stop`, while the waveform does not.
+            let hoverPanel = FlowBarDock.panelSize(for: .ribbon(hoverSpec), edge: edge)
+            let hoverRect = FlowBarDock.ribbonRect(hoverSpec, edge: edge, panelSize: hoverPanel)
+            let stopFrame = hoverSpec.pieceFrames[2]
+            let stopPoint = CGPoint(x: hoverRect.minX + stopFrame.midX, y: hoverRect.maxY - stopFrame.midY)
+            XCTAssertEqual(FlowBarDock.ribbonAction(at: stopPoint, spec: hoverSpec, edge: edge, panelSize: hoverPanel),
+                           .stop)
+
+            let waveFrame = hoverSpec.pieceFrames[0]
+            let wavePoint = CGPoint(x: hoverRect.minX + waveFrame.midX, y: hoverRect.maxY - waveFrame.midY)
+            XCTAssertNil(FlowBarDock.ribbonAction(at: wavePoint, spec: hoverSpec, edge: edge, panelSize: hoverPanel))
+        }
+    }
+
+    func testOpenMeetingsButtonIsHitInMeetingProblemRibbon() {
+        let spec = FlowBarDock.ribbon(for: FlowBarDock.RibbonInputs(
+            pillState: .meetingError("Screen Recording permission needed")
+        ))!
+        for edge in PillEdge.allCases {
+            let panel = FlowBarDock.panelSize(for: .ribbon(spec), edge: edge)
+            let rect = FlowBarDock.ribbonRect(spec, edge: edge, panelSize: panel)
+            let buttonFrame = spec.pieceFrames[2]
+            let point = CGPoint(x: rect.minX + buttonFrame.midX, y: rect.maxY - buttonFrame.midY)
+            XCTAssertEqual(FlowBarDock.ribbonAction(at: point, spec: spec, edge: edge, panelSize: panel),
+                           .openMeetings)
+        }
+    }
+
+    func testStopActionNeverStartsOrResumesWhenIdle() {
+        let model = AppModel(socketPath: "/dev/null/undertone-test.sock", previewMode: false)
+        XCTAssertEqual(model.meetings.state, .idle)
+        model.performRibbonAction(.stop)
+        XCTAssertEqual(model.meetings.state, .idle)
+        XCTAssertNil(model.meetings.errorMessage, "Stopping while idle must not try to start capture or check permissions")
+
+        // Also verify with a preview-armed auto-stop offer: stopMeetingCapture
+        // must never resume or clear lastAutoStop.
+        let preview = AppModel(previewMode: true)
+        preview.meetings.previewAutoStop()
+        XCTAssertNotNil(preview.meetings.lastAutoStop)
+        preview.performRibbonAction(.stop)
+        XCTAssertEqual(preview.meetings.state, .idle)
+        XCTAssertNotNil(preview.meetings.lastAutoStop)
+    }
+
+    func testPillStaysVisibleDuringAnyNonIdleMeetingStateEvenWhenHiddenAtRest() {
+        let nonIdleStates: [MeetingModel.State] = [
+            .starting,
+            .recording,
+            .stopping,
+            .summarizing,
+            .error("Meeting audio needs retry"),
+        ]
+        for state in nonIdleStates {
+            XCTAssertTrue(
+                FlowBarState.shouldShowPanel(pillState: .idle, meetingState: state, persistent: false, hidden: true),
+                "Pill must stay visible during \(state) even when Show nub at rest is off and Hidden for an hour is on"
+            )
+        }
+        XCTAssertFalse(
+            FlowBarState.shouldShowPanel(pillState: .idle, meetingState: .idle, persistent: false, hidden: false),
+            "Idle nub obeys Show nub at rest when no meeting is active"
+        )
+        XCTAssertFalse(
+            FlowBarState.shouldShowPanel(pillState: .idle, meetingState: .idle, persistent: true, hidden: true),
+            "Idle nub obeys Hidden for an hour when no meeting is active"
+        )
+        XCTAssertTrue(
+            FlowBarState.shouldShowPanel(pillState: .recording(elapsed: 10), meetingState: .idle, persistent: false, hidden: true)
+        )
+    }
+
+    func testMeetingWaveformLevelUsesLouderChannelScaledToDictationCurve() {
+        XCTAssertEqual(MeetingModel.waveformLevel(microphone: 0.1, system: 0.02), 0.4, accuracy: 0.0001)
+        XCTAssertEqual(MeetingModel.waveformLevel(microphone: 0.02, system: 0.15), 0.6, accuracy: 0.0001)
+        XCTAssertEqual(MeetingModel.waveformLevel(microphone: 0.5, system: 0.8), 1.0, accuracy: 0.0001)
+        XCTAssertEqual(MeetingModel.waveformLevel(microphone: 0, system: 0), 0.0, accuracy: 0.0001)
+        XCTAssertEqual(MeetingModel.waveformLevel(microphone: .nan, system: -0.2), 0.0, accuracy: 0.0001)
+    }
+
+    func testMeetingLifecycleTransitionsDrivePillStates() {
+        let model = AppModel(previewMode: true)
+        model.meetingStateChanged(.starting)
+        XCTAssertEqual(model.pillState, .meetingStatus(.preparing))
+
+        model.meetingStateChanged(.stopping)
+        XCTAssertEqual(model.pillState, .meetingStatus(.savingAudio))
+
+        model.meetingStateChanged(.summarizing)
+        XCTAssertEqual(model.pillState, .meetingStatus(.writingNotes))
+
+        model.meetingStateChanged(.error("Some meeting chunks are still pending. Retry before ending."))
+        XCTAssertEqual(model.pillState, .meetingError("Meeting audio needs retry"))
+
+        model.meetingStateChanged(.idle)
+        XCTAssertEqual(model.pillState, .idle)
+    }
+
+    func testErrorMessageOnlyFailuresSurfaceOnPillWithoutInterruptingDictation() {
+        let model = AppModel(previewMode: true)
+        model.pillState = .idle
+        model.meetingErrorMessageChanged("Meeting capture requires Screen Recording permission")
+        XCTAssertEqual(model.pillState, .meetingError("Screen Recording permission needed"))
+
+        model.pillState = .listening(level: 0.5)
+        model.meetingErrorMessageChanged("Stop dictation before starting meeting capture.")
+        XCTAssertEqual(model.pillState, .listening(level: 0.5), "Active dictation owns the pill")
+    }
+
+    func testClockTickDoesNotCutShortTransientNoticeAndRestingStateNeverIdlesDuringMeeting() {
+        let started = Date().addingTimeInterval(-30)
+        XCTAssertEqual(AppModel.restingPillState(for: .starting, recordingStartedAt: nil), .meetingStatus(.preparing))
+        XCTAssertEqual(AppModel.restingPillState(for: .stopping, recordingStartedAt: started), .meetingStatus(.savingAudio))
+        XCTAssertEqual(AppModel.restingPillState(for: .summarizing, recordingStartedAt: started), .meetingStatus(.writingNotes))
+        XCTAssertEqual(
+            AppModel.restingPillState(for: .error("Meeting capture requires Microphone permission"), recordingStartedAt: nil),
+            .meetingError("Microphone permission needed")
+        )
+        if case .recording(let elapsed) = AppModel.restingPillState(for: .recording, recordingStartedAt: started) {
+            XCTAssertGreaterThanOrEqual(elapsed, 29)
+        } else {
+            XCTFail("Expected .recording resting state while a meeting records")
+        }
+
+        let model = AppModel(previewMode: true)
+        model.pillState = .error("Stop meeting capture before dictating")
+        model.tickMeetingElapsed()
+        XCTAssertEqual(model.pillState, .error("Stop meeting capture before dictating"),
+                       "The 500 ms clock tick must never overwrite a transient notice")
     }
 }

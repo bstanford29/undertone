@@ -11,7 +11,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var pill: PillPanelController!
     private var quickNote: QuickNotePanelController!
-    private var meetingPanel: MeetingRecordingPanelController!
     private var statusMenuItem: NSMenuItem!
     private var batteryMenuItem: NSMenuItem!
     private var cleanupMenuItem: NSMenuItem!
@@ -100,7 +99,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             default: break
             }
         }
-        meetingPanel = MeetingRecordingPanelController(model: model)
         if model.previewMode {
             model.openWindow("Undertone Preview") { PreviewView() }
             if let index = CommandLine.arguments.firstIndex(of: "--capture"),

@@ -306,6 +306,21 @@ struct AppContext: Codable, Equatable {
     var selected: String = ""
 }
 
+/// Non-recording meeting lifecycle phases shown on the dock pill.
+enum MeetingPillStatus: String, Equatable, Sendable {
+    case preparing
+    case savingAudio
+    case writingNotes
+
+    var label: String {
+        switch self {
+        case .preparing: return "Preparing meeting"
+        case .savingAudio: return "Saving audio"
+        case .writingNotes: return "Writing notes"
+        }
+    }
+}
+
 /// Every state the edge dock can settle into. Hover is deliberately absent:
 /// it belongs to the view, not the model. `schedulePillReset` compares these
 /// values, so each case stays cheap to compare.
@@ -318,6 +333,11 @@ enum PillState: Equatable, Sendable {
     case error(String)
     /// Meeting capture is running, with the seconds since it started.
     case recording(elapsed: TimeInterval)
+    /// Meeting lifecycle states shown with a spinner: preparing, saving audio,
+    /// and writing notes.
+    case meetingStatus(MeetingPillStatus)
+    /// A meeting problem with a short message and an Open Meetings button.
+    case meetingError(String)
     /// A call app took the microphone and the nudge card is offering capture.
     case meetingDetected(DetectedMeeting)
     /// A short receipt: "Saved" after a Quick note, "Meeting ended" after
