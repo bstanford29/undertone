@@ -16,10 +16,44 @@ struct MeetingView: View {
 
     /// The detail column edits the fully loaded session only. A list row holds
     /// shortened previews, so typing against one could truncate real text.
-    private var detailSession: MeetingSession? {
-        guard let current = meetings.currentSession else { return nil }
+    /// While session switching is blocked (live capture or pending recovery),
+    /// always show the active/affected session so recovery controls stay reachable.
+    static func resolvedDetailSession(
+        current: MeetingSession?,
+        selectedSessionID: String?,
+        canLoadSession: Bool,
+        needsRecovery: Bool = false
+    ) -> MeetingSession? {
+        guard let current else { return nil }
+        if !canLoadSession || needsRecovery { return current }
         guard let selected = selectedSessionID else { return current }
         return current.sessionID == selected ? current : nil
+    }
+
+    /// The row the list should select: the session Open Meetings asked for,
+    /// else the active session while switching is blocked or it still needs
+    /// recovery, else the user's own pick.
+    static func syncedSelectionID(
+        selectedSessionID: String?,
+        focusSessionID: String?,
+        currentSession: MeetingSession?,
+        canLoadSession: Bool,
+        needsRecovery: Bool
+    ) -> String? {
+        if let focusSessionID { return focusSessionID }
+        if (!canLoadSession || needsRecovery), let current = currentSession {
+            return current.id
+        }
+        return selectedSessionID ?? currentSession?.id
+    }
+
+    private var detailSession: MeetingSession? {
+        Self.resolvedDetailSession(
+            current: meetings.currentSession,
+            selectedSessionID: selectedSessionID,
+            canLoadSession: meetings.canLoadSession,
+            needsRecovery: meetings.needsRecovery
+        )
     }
 
     private var searchQuery: Binding<String> {
@@ -59,6 +93,7 @@ struct MeetingView: View {
         .frame(minWidth: 700, minHeight: 300)
         .background(searchShortcut)
         .task {
+            syncSelection()
             await meetings.loadSessions()
             if selectedSessionID == nil, let current = meetings.currentSession {
                 selectedSessionID = current.id
@@ -69,6 +104,13 @@ struct MeetingView: View {
             }
             syncDrafts()
         }
+        .onChange(of: model.meetingFocusSessionID) { _, focus in
+            guard focus != nil else { return }
+            syncSelection()
+        }
+        .onChange(of: meetings.currentSession?.id) { _, _ in syncSelection() }
+        .onChange(of: meetings.canLoadSession) { _, _ in syncSelection() }
+        .onChange(of: meetings.needsRecovery) { _, _ in syncSelection() }
         .onChange(of: detailSession?.id) { _, _ in syncDrafts() }
         .onChange(of: detailSession?.title) { _, title in
             if !titleFocused, let title { titleDraft = title }
@@ -499,6 +541,33 @@ struct MeetingView: View {
         }
         titleDraft = trimmed
         meetings.updateTitle(trimmed)
+    }
+
+    /// Moves the list selection to the session Open Meetings asked for, or to
+    /// the active session while switching is blocked. Drafts follow through
+    /// `onChange(of: detailSession?.id)`, so typing is never overwritten here.
+    private func syncSelection() {
+        let focus = model.meetingFocusSessionID
+        if focus != nil {
+            meetings.searchQuery = ""
+            model.meetingFocusSessionID = nil
+        }
+        let targetID = Self.syncedSelectionID(
+            selectedSessionID: selectedSessionID,
+            focusSessionID: focus,
+            currentSession: meetings.currentSession,
+            canLoadSession: meetings.canLoadSession,
+            needsRecovery: meetings.needsRecovery
+        )
+        guard let targetID, selectedSessionID != targetID else { return }
+        meetings.flushEdits()
+        editingSummary = false
+        selectedSessionID = targetID
+        if meetings.currentSession?.id != targetID,
+           meetings.canLoadSession,
+           let session = meetings.sessions.first(where: { $0.id == targetID }) {
+            Task { await meetings.load(session) }
+        }
     }
 
     private func syncDrafts() {
