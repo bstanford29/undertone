@@ -426,6 +426,12 @@ final class MeetingModel: ObservableObject {
         } catch { errorMessage = error.localizedDescription }
     }
 
+    /// Drops any load still in flight, so it cannot replace the session on
+    /// screen when it returns.
+    func invalidateLoads() {
+        activeLoadToken = nil
+    }
+
     // MARK: Editing
 
     /// The meetings the search box leaves visible, recording one first.

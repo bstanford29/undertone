@@ -733,6 +733,9 @@ final class PillPanelController {
     }
 
     private func collapseDock() {
+        // Escape mid-press cancels the press too, so letting go on a control
+        // that Escape just hid does nothing.
+        cancelDrag()
         applyHoverEffect(intent.escape())
     }
 
@@ -903,7 +906,9 @@ final class PillPanelController {
         teardownDrag()
         guard state.didMove else {
             performPressTarget(capturedTarget)
-            syncHover()
+            // The press held the layout still. Lay out for what the pill
+            // shows now, so a state that arrived mid-press is not clipped.
+            update()
             return
         }
         let frame = state.frame(forCursor: cursor)
@@ -922,6 +927,8 @@ final class PillPanelController {
         settle(edge: edge, offset: offset, in: visibleFrame)
     }
 
+    /// Ends a press without acting on it. Like a release, it then lays the
+    /// panel out for the current state, which the press held still.
     private func cancelDrag() {
         guard let state = dragState else { return }
         dragState = nil
@@ -929,19 +936,21 @@ final class PillPanelController {
         panel.stopTracking()
         teardownDrag()
         guard state.didMove else {
-            syncHover()
+            update()
             return
         }
         guard !reduceMotion else {
             panel.setFrame(state.cancelledFrame, display: true)
-            syncHover()
+            update()
             return
         }
-        NSAnimationContext.runAnimationGroup { context in
+        NSAnimationContext.runAnimationGroup({ context in
             context.duration = FlowBarMetrics.collapseDuration
             context.timingFunction = CAMediaTimingFunction(name: .easeOut)
             panel.animator().setFrame(state.cancelledFrame, display: true)
-        }
+        }, completionHandler: {
+            MainActor.assumeIsolated { [weak self] in self?.update() }
+        })
     }
 
     // MARK: - Test helpers
@@ -966,6 +975,12 @@ final class PillPanelController {
 
     func simulateMouseUpForTesting(screenPoint: CGPoint) {
         endDrag(cursor: screenPoint)
+    }
+
+    /// Escape as the dock's key monitors deliver it.
+    func simulateDockEscapeForTesting() {
+        guard intent.isOpen else { return }
+        collapseDock()
     }
 
     func fireOpenTimerForTesting() {
