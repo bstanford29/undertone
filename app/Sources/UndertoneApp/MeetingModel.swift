@@ -117,6 +117,9 @@ final class MeetingModel: ObservableObject {
     /// the detector watches the right one for release.
     private(set) var activeCallPID: pid_t?
     var canStartMeeting: (() -> Bool)?
+    /// Test-only hook: replaces the real recorder/engine teardown inside `stop()`
+    /// while still running its state/session guards and `.stopping` publication.
+    var syntheticStopHandlerForTesting: (() -> Void)?
 
     /// What auto-stop ended, and why.
     struct AutoStop: Equatable, Sendable {
@@ -157,13 +160,18 @@ final class MeetingModel: ObservableObject {
                                          exportInFlight: exportTask != nil)
     }
 
-    init(engine: EngineClient, previewMode: Bool = false, recorder: MeetingRecorder = MeetingRecorder()) {
+    init(engine: EngineClient, previewMode: Bool = false, recorder: MeetingRecorder = MeetingRecorder(),
+         manifestURL: URL? = nil) {
         self.engine = engine
         self.previewMode = previewMode
         self.recorder = recorder
-        let root = URL(fileURLWithPath: NSString(string: "~/.undertone/meetings").expandingTildeInPath,
-                       isDirectory: true)
-        self.manifestURL = root.appendingPathComponent("pending.json")
+        if let manifestURL {
+            self.manifestURL = manifestURL
+        } else {
+            let root = URL(fileURLWithPath: NSString(string: "~/.undertone/meetings").expandingTildeInPath,
+                           isDirectory: true)
+            self.manifestURL = root.appendingPathComponent("pending.json")
+        }
         recorder.onChunk = { [weak self] chunk in self?.inbox.append(chunk) }
         recorder.onLevels = { [weak self] speaker, level in
             Task { @MainActor [weak self] in
@@ -303,13 +311,18 @@ final class MeetingModel: ObservableObject {
         ignoredDetection = nil
     }
 
-    func stop() {
+    func stop(expectedSessionID: String? = nil) {
         guard state == .recording else { return }
+        if let expectedSessionID, currentSession?.sessionID != expectedSessionID { return }
         state = .stopping
         activeCallPID = nil
         microphoneLevel = 0
         systemAudioLevel = 0
         pollTask?.cancel(); pollTask = nil
+        if let syntheticStopHandlerForTesting {
+            syntheticStopHandlerForTesting()
+            return
+        }
         Task { [weak self] in
             guard let self else { return }
             _ = await recorder.stop()
@@ -761,5 +774,32 @@ final class MeetingModel: ObservableObject {
         pending.removeAll()
         pendingCount = 0
         try? FileManager.default.removeItem(at: manifestURL)
+    }
+
+    /// Test-only helper: publishes real `@Published` meeting state transitions
+    /// with synthetic capture data, without touching audio hardware or disk.
+    func setSyntheticStateForTesting(
+        _ newState: State,
+        session: MeetingSession? = nil,
+        updateSession: Bool = false,
+        sessions: [MeetingSession]? = nil,
+        recordingStartedAt: Date? = nil,
+        updateRecordingStartedAt: Bool = false,
+        pendingChunks: [MeetingChunk]? = nil,
+        lastAutoStop: AutoStop? = nil,
+        updateLastAutoStop: Bool = false,
+        errorMessage: String? = nil,
+        updateErrorMessage: Bool = false
+    ) {
+        if updateSession { currentSession = session }
+        if let sessions { self.sessions = sessions }
+        if updateRecordingStartedAt { self.recordingStartedAt = recordingStartedAt }
+        if let pendingChunks {
+            pending = Dictionary(uniqueKeysWithValues: pendingChunks.map { ($0.sequence, $0) })
+            pendingCount = pending.count
+        }
+        if updateLastAutoStop { self.lastAutoStop = lastAutoStop }
+        state = newState
+        if updateErrorMessage { self.errorMessage = errorMessage }
     }
 }

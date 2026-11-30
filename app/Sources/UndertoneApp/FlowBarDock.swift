@@ -183,6 +183,11 @@ struct RibbonSpec: Equatable, Sendable {
 
     var size: CGSize { CGSize(width: width, height: RibbonMetrics.height) }
 
+    /// True for the expanded recording ribbon (waveform, clock, Stop).
+    var isRecordingHover: Bool {
+        pieces.first == .waveform && pieces.contains(.button(.stop))
+    }
+
     /// Each piece's frame inside a ribbon whose origin is (0, 0), left to right.
     var pieceFrames: [CGRect] {
         var x = leadingPadding
@@ -247,6 +252,8 @@ struct ColumnSpec: Equatable, Sendable {
 
     static let padding: CGFloat = 12
     static let gap: CGFloat = 8
+    /// Height of the closed side-dock recording column (waveform only).
+    static let recordingCapsuleLength: CGFloat = 2 * padding + length(of: .waveform)
 
     /// How long a piece runs down the column.
     static func length(of piece: RibbonPiece) -> CGFloat {
@@ -290,7 +297,6 @@ enum FlowBarMetrics {
     /// by 44 inward, the same trick the Dock uses.
     static let nubHitAlong: CGFloat = 48
     static let nubHitDepth: CGFloat = 44
-    static let hitPadding: CGFloat = 4
 
     /// Room around the drawn content so the shadow is not clipped by the
     /// panel edge.
@@ -516,6 +522,9 @@ enum FlowBarDock {
         /// True while the pointer is over the recording pill so the clock and
         /// Stop reveal beside the waveform.
         var recordingHovered = false
+        /// True while a meeting is actively recording so notices and errors
+        /// keep Stop reachable without waiting for them to dismiss.
+        var meetingRecording = false
     }
 
     static let cleaningText = "Cleaning"
@@ -551,6 +560,7 @@ enum FlowBarDock {
         case .error(let message):
             var pieces: [RibbonPiece] = [.glyph(.failure), .text(message)]
             if inputs.errorOffersRetry { pieces.append(.button(.insertAgain)) }
+            if inputs.meetingRecording { pieces.append(.button(.stop)) }
             return RibbonSpec(pieces)
         case .notice(let message):
             // "Learned Qwen · Undo" becomes words plus a real Undo button.
@@ -558,9 +568,12 @@ enum FlowBarDock {
                 let words = String(message.dropLast(" · Undo".count))
                 var pieces: [RibbonPiece] = [.glyph(.check), .text(words)]
                 if inputs.canUndoLearning { pieces.append(.button(.undoLearning)) }
+                if inputs.meetingRecording { pieces.append(.button(.stop)) }
                 return RibbonSpec(pieces)
             }
-            return RibbonSpec([.glyph(.check), .text(message)])
+            var pieces: [RibbonPiece] = [.glyph(.check), .text(message)]
+            if inputs.meetingRecording { pieces.append(.button(.stop)) }
+            return RibbonSpec(pieces)
         case .recording(let elapsed):
             guard inputs.recordingHovered else {
                 return RibbonSpec([.waveform])
@@ -570,7 +583,9 @@ enum FlowBarDock {
         case .meetingStatus(let status):
             return RibbonSpec([.spinner, .text(status.label)])
         case .meetingError(let message):
-            return RibbonSpec([.glyph(.failure), .text(message), .button(.openMeetings)])
+            var pieces: [RibbonPiece] = [.glyph(.failure), .text(message), .button(.openMeetings)]
+            if inputs.meetingRecording { pieces.append(.button(.stop)) }
+            return RibbonSpec(pieces)
         }
     }
 
@@ -596,6 +611,13 @@ enum FlowBarDock {
     static func ribbonAccessibilityValue(for state: PillState) -> String? {
         guard case .recording(let elapsed) = state else { return nil }
         return timerText(elapsed)
+    }
+
+    /// True when the live ribbon or side-dock column carries a Stop action for
+    /// VoiceOver: whenever a meeting records, at rest or under a notice.
+    static func offersStopAccessibilityAction(for inputs: RibbonInputs) -> Bool {
+        if case .recording = inputs.pillState { return true }
+        return inputs.meetingRecording
     }
 
     /// "12:04" with every digit made a zero: the widest a timer of that shape
@@ -711,12 +733,12 @@ enum FlowBarDock {
     }
 
     /// The segment under `point`. Each segment owns the full capsule depth
-    /// and half of each gap, so there is no dead strip between them.
+    /// and half of each gap, so there is no dead strip between them, while
+    /// excluding the shadow margin outside the capsule.
     static func control(at point: CGPoint, hovered: DockControl?, newNote action: NewNoteAction,
                         edge: PillEdge, panelSize: CGSize) -> DockControl? {
         let capsule = capsuleRect(hovered: hovered, newNote: action, edge: edge, panelSize: panelSize)
-        let hitArea = capsule.insetBy(dx: -FlowBarMetrics.hitPadding, dy: -FlowBarMetrics.hitPadding)
-        guard hitArea.contains(point) else { return nil }
+        guard capsule.contains(point) else { return nil }
         // Distance along the capsule from its first segment's end.
         let along = edge.isHorizontal ? point.x - capsule.minX : capsule.maxY - point.y
         for control in DockControl.allCases {
@@ -729,6 +751,38 @@ enum FlowBarDock {
             if along >= minX, along < maxX { return control }
         }
         return nil
+    }
+
+    /// The narrow path between a hovered segment and its label across the 8 pt
+    /// gap, so moving to the label stays open without accepting shadow slack.
+    static func labelBridgeRect(for control: DockControl, newNote action: NewNoteAction,
+                                edge: PillEdge, panelSize: CGSize) -> CGRect {
+        let capsule = capsuleRect(hovered: control, newNote: action, edge: edge, panelSize: panelSize)
+        let segment = segmentRect(control, hovered: control, newNote: action, edge: edge, panelSize: panelSize)
+        let label = labelRect(control, newNote: action, edge: edge, panelSize: panelSize)
+        switch edge {
+        case .bottom:
+            return CGRect(x: segment.minX, y: capsule.maxY, width: segment.width, height: max(0, label.minY - capsule.maxY))
+        case .top:
+            return CGRect(x: segment.minX, y: label.maxY, width: segment.width, height: max(0, capsule.minY - label.maxY))
+        case .left:
+            return CGRect(x: capsule.maxX, y: segment.minY, width: max(0, label.minX - capsule.maxX), height: segment.height)
+        case .right:
+            return CGRect(x: label.maxX, y: segment.minY, width: max(0, capsule.minX - label.maxX), height: segment.height)
+        }
+    }
+
+    /// True when `point` sits on the hover capsule, the active hover label, or
+    /// the direct gap connecting them. Rejects the panel's shadow slack.
+    static func hoverContains(point: CGPoint, hovered: DockControl?, newNote action: NewNoteAction,
+                              edge: PillEdge, panelSize: CGSize) -> Bool {
+        let capsule = capsuleRect(hovered: hovered, newNote: action, edge: edge, panelSize: panelSize)
+        if capsule.contains(point) { return true }
+        guard let hovered else { return false }
+        if labelRect(hovered, newNote: action, edge: edge, panelSize: panelSize).contains(point) {
+            return true
+        }
+        return labelBridgeRect(for: hovered, newNote: action, edge: edge, panelSize: panelSize).contains(point)
     }
 
     // MARK: - Side-dock column
@@ -781,7 +835,14 @@ enum FlowBarDock {
         case .column(let column):
             return RibbonLayout.panelSize(content: column.size, edge: edge)
         case .ribbon(let spec):
-            return RibbonLayout.panelSize(content: spec.size, edge: edge)
+            var size = RibbonLayout.panelSize(content: spec.size, edge: edge)
+            if !edge.isHorizontal, spec.isRecordingHover {
+                // Keep the side-dock recording panel as tall as the closed
+                // waveform column so the panel frame never shrinks or shifts
+                // vertically near a corner when hover opens.
+                size.height = max(size.height, ColumnSpec.recordingCapsuleLength + 2 * FlowBarMetrics.shadowSlack)
+            }
+            return size
         case .nudge:
             return RibbonLayout.panelSize(content: cardSize, edge: edge)
         }
@@ -911,6 +972,21 @@ struct DockHoverIntent: Equatable {
         guard phase == .closing else { return .none }
         phase = .closed
         return .didClose
+    }
+
+    /// Freezes the current open/closed state when a press starts so a pending
+    /// hover timer cannot expand or collapse the dock before mouse-up.
+    mutating func cancelPendingTransition() -> Effect {
+        switch phase {
+        case .opening:
+            phase = .closed
+            return .cancelTimers
+        case .closing:
+            phase = .open
+            return .cancelTimers
+        case .closed, .open:
+            return .none
+        }
     }
 
     /// Escape collapses the dock at once. It never stops a recording.
