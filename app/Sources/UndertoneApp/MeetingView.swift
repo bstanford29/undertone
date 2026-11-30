@@ -616,3 +616,35 @@ struct MeetingView: View {
         }
     }
 }
+
+struct AudioLevelMeter: View {
+    let label: String
+    let level: Double
+    let tint: Color
+    var darkAppearance = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(label)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(darkAppearance ? .white.opacity(0.72) : .secondary)
+                .frame(width: 42, alignment: .leading)
+            GeometryReader { proxy in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(darkAppearance ? .white.opacity(0.16) : Color.primary.opacity(0.12))
+                    Capsule()
+                        .fill(tint)
+                        .frame(width: proxy.size.width * visualLevel)
+                }
+            }
+            .frame(width: 74, height: 5)
+        }
+        .animation(.easeOut(duration: 0.12), value: level)
+    }
+
+    private var visualLevel: Double {
+        guard level.isFinite, level > 0.001 else { return 0 }
+        let decibels = 20 * log10(min(1, level))
+        return min(1, max(0, (decibels + 50) / 50))
+    }
+}

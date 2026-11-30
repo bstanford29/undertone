@@ -42,10 +42,25 @@ enum PreviewDockState: String, CaseIterable, Identifiable {
     case saved
     case learned
     case recording
+    case recordingHover
+    case preparing
+    case savingAudio
+    case writingNotes
+    case meetingError
     case meetingEnded
     case meeting
 
     var id: String { rawValue }
+
+    static let generalStates: [PreviewDockState] = [
+        .idle, .hover, .resume, .listening, .locked, .command, .working,
+        .holdkey, .inserted, .guarded, .error, .saved, .learned,
+    ]
+
+    static let meetingStates: [PreviewDockState] = [
+        .recording, .recordingHover, .preparing, .savingAudio,
+        .writingNotes, .meetingError, .meetingEnded, .meeting,
+    ]
 
     var title: String {
         switch self {
@@ -63,6 +78,11 @@ enum PreviewDockState: String, CaseIterable, Identifiable {
         case .saved: return "Saved"
         case .learned: return "Learned"
         case .recording: return "Recording"
+        case .recordingHover: return "Recording hover"
+        case .preparing: return "Preparing"
+        case .savingAudio: return "Saving audio"
+        case .writingNotes: return "Writing notes"
+        case .meetingError: return "Meeting problem"
         case .meetingEnded: return "Meeting ended"
         case .meeting: return "Meeting detected"
         }
@@ -75,10 +95,17 @@ enum PreviewDockState: String, CaseIterable, Identifiable {
         guard let index = arguments.firstIndex(of: "--pill-state"),
               arguments.indices.contains(index + 1) else { return nil }
         let raw = arguments[index + 1].lowercased()
-        if raw == "record" { return .recording }
-        if raw == "meetingdetected" { return .meeting }
-        if raw == "meetingended" { return .meetingEnded }
-        return PreviewDockState(rawValue: raw)
+        switch raw {
+        case "record": return .recording
+        case "recordinghover", "recording-hover", "recording_hover": return .recordingHover
+        case "preparing", "meetingpreparing", "starting": return .preparing
+        case "savingaudio", "saving-audio", "saving_audio", "stopping": return .savingAudio
+        case "writingnotes", "writing-notes", "writing_notes", "summarizing": return .writingNotes
+        case "meetingerror", "meeting-error", "meeting_error", "meetingproblem", "meeting-problem": return .meetingError
+        case "meetingdetected": return .meeting
+        case "meetingended", "meeting-ended": return .meetingEnded
+        default: return PreviewDockState(rawValue: raw)
+        }
     }
 }
 
@@ -124,6 +151,78 @@ struct FlowBarPreviewStage: View {
                 ? [Color(red: 0.157, green: 0.192, blue: 0.235), Color(red: 0.078, green: 0.102, blue: 0.129)]
                 : [Color(red: 0.980, green: 0.984, blue: 0.988), Color(red: 0.875, green: 0.894, blue: 0.914)],
             center: UnitPoint(x: 0.62, y: -0.12), startRadius: 40, endRadius: 620
+        )
+    }
+}
+
+/// Compact strip of meeting pill states shown under the Meetings preview screen
+/// in place of the removed floating recording box.
+@MainActor
+struct MeetingPillPreviewStrip: View {
+    let dark: Bool
+
+    @StateObject private var fixtures = Fixtures()
+
+    @MainActor
+    private final class Fixtures: ObservableObject {
+        struct Entry: Identifiable {
+            let id: String
+            let label: String
+            let model: AppModel
+            let chrome: FlowBarChrome
+        }
+
+        let entries: [Entry]
+
+        init() {
+            entries = [
+                Self.make(id: "rest", label: "At rest", state: .recording(elapsed: PreviewFixtures.recordingElapsed), open: false, level: 0.175),
+                Self.make(id: "hover", label: "Hovered", state: .recording(elapsed: PreviewFixtures.recordingElapsed), open: true, level: 0.175),
+                Self.make(id: "preparing", label: "Starting", state: .meetingStatus(.preparing), open: false),
+                Self.make(id: "saving", label: "Stopping", state: .meetingStatus(.savingAudio), open: false),
+                Self.make(id: "writing", label: "Summarizing", state: .meetingStatus(.writingNotes), open: false),
+                Self.make(id: "problem", label: "Problem", state: .meetingError("Meeting audio needs retry"), open: false),
+            ]
+        }
+
+        private static func make(id: String, label: String, state: PillState, open: Bool, level: Double = 0) -> Entry {
+            let model = AppModel(previewMode: true)
+            model.pillEdge = .bottom
+            model.pillState = state
+            model.meetings.setPreviewAudioLevels(microphone: level, system: level * 0.7)
+            let chrome = FlowBarChrome()
+            chrome.open = open
+            return Entry(id: id, label: label, model: model, chrome: chrome)
+        }
+    }
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                ForEach(fixtures.entries) { entry in
+                    let viewState = FlowBarState.viewState(model: entry.model, hovered: nil, open: entry.chrome.open)
+                    let size = FlowBarDock.panelSize(for: viewState, edge: .bottom, newNote: entry.model.newNoteAction)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(entry.label)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .padding(.leading, FlowBarMetrics.shadowSlack)
+                        FlowBarDockView(chrome: entry.chrome)
+                            .environmentObject(entry.model)
+                            .frame(width: size.width, height: size.height)
+                    }
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 8)
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(dark ? Color(red: 0.11, green: 0.14, blue: 0.18) : Color(red: 0.93, green: 0.94, blue: 0.96))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
         )
     }
 }
@@ -189,10 +288,15 @@ struct PreviewView: View {
             Group {
                 switch screen {
                 case .pill:
-                    VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 12) {
                         Text("Flow Bar states").font(.headline)
                         Picker("State", selection: $dockState) {
-                            ForEach(PreviewDockState.allCases) { Text($0.title).tag($0) }
+                            ForEach(PreviewDockState.generalStates) { Text($0.title).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        Picker("Meeting states", selection: $dockState) {
+                            ForEach(PreviewDockState.meetingStates) { Text($0.title).tag($0) }
                         }
                         .pickerStyle(.segmented)
                         .labelsHidden()
@@ -222,7 +326,11 @@ struct PreviewView: View {
                             var tick = 0.0
                             while !Task.isCancelled {
                                 let level = 0.02 + (0.42 * (0.5 + 0.5 * sin(tick)))
-                                model.pillState = .listening(level: level)
+                                if dockState == .recording || dockState == .recordingHover {
+                                    model.meetings.setPreviewAudioLevels(microphone: level / 4, system: 0)
+                                } else {
+                                    model.pillState = .listening(level: level)
+                                }
                                 tick += 0.34
                                 try? await Task.sleep(for: .milliseconds(20))
                             }
@@ -236,8 +344,8 @@ struct PreviewView: View {
                 case .meetings:
                     VStack(alignment: .leading, spacing: 12) {
                         MeetingView()
-                        Text("Floating meeting indicator preview").font(.caption).foregroundStyle(.secondary)
-                        MeetingRecordingPanelView()
+                        Text("Meeting pill previews").font(.caption).foregroundStyle(.secondary)
+                        MeetingPillPreviewStrip(dark: appearance == .dark)
                     }
                 case .settings:
                     SettingsWindowView(tab: SettingsTab.initial())
@@ -279,6 +387,7 @@ struct PreviewView: View {
         model.commandMode = false
         model.workingNote = nil
         model.setPreviewFlags(locked: false, errorRetry: false)
+        model.meetings.setPreviewAudioLevels(microphone: 0, system: 0)
         dockChrome.open = false
         dockChrome.hovered = nil
         switch state {
@@ -320,7 +429,20 @@ struct PreviewView: View {
         case .learned:
             model.pillState = .notice(AppModel.learningNotice(for: "Velora"))
         case .recording:
+            model.meetings.setPreviewAudioLevels(microphone: 0.175, system: 0.12)
             model.pillState = .recording(elapsed: PreviewFixtures.recordingElapsed)
+        case .recordingHover:
+            model.meetings.setPreviewAudioLevels(microphone: 0.175, system: 0.12)
+            model.pillState = .recording(elapsed: PreviewFixtures.recordingElapsed)
+            dockChrome.open = true
+        case .preparing:
+            model.pillState = .meetingStatus(.preparing)
+        case .savingAudio:
+            model.pillState = .meetingStatus(.savingAudio)
+        case .writingNotes:
+            model.pillState = .meetingStatus(.writingNotes)
+        case .meetingError:
+            model.pillState = .meetingError("Meeting audio needs retry")
         case .meetingEnded:
             model.pillState = .notice("Meeting ended")
         case .meeting:
