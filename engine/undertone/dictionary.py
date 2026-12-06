@@ -221,7 +221,7 @@ def remove_unique_term(term: str, *, heard: str | None = None) -> str:
         return "removed"
 
 
-def set_correction(heard: str, term: str, *, only_if_new: bool = False) -> dict[str, Any]:
+def set_correction(heard: str, term: str) -> dict[str, Any]:
     """Save a learned ``heard -> term`` pair in ``corrections`` or ``context_corrections``."""
     heard = heard.strip()
     term = term.strip()
@@ -232,15 +232,6 @@ def set_correction(heard: str, term: str, *, only_if_new: bool = False) -> dict[
     heard_key = heard.casefold()
     with _dictionary_lock():
         data = _load_dictionary()
-        if only_if_new:
-            existing_value = next(
-                (value for key, value in data[bucket].items() if str(key).casefold() == heard_key),
-                None,
-            )
-            if existing_value == term and not any(
-                str(key).casefold() == heard_key for key in data[other]
-            ):
-                return data
         data[other] = {
             key: value for key, value in data[other].items() if str(key).casefold() != heard_key
         }

@@ -498,12 +498,12 @@ class LearningTests(unittest.TestCase):
         self.assertEqual(learning.undo(second["action_id"])["status"], "removed")
         self.assertEqual(dictionary.load_dictionary()["corrections"], {"Prea": "Pria"})
 
-    def test_auto_learn_already_known_saves_new_pair(self):
+    def test_auto_learn_to_a_known_term_saves_no_pair_because_nothing_could_undo_it(self):
         dictionary.add_term("Qwen")
         row_id = self._row()
         result = learning.auto_learn("Quinn", "Qwen", row_id, "com.example.editor", enabled=True)
         self.assertEqual(result["status"], "already_known")
-        self.assertEqual(dictionary.load_dictionary()["corrections"], {"Quinn": "Qwen"})
+        self.assertEqual(dictionary.load_dictionary()["corrections"], {})
 
     def test_suggestion_add_saves_pair_to_expected_map(self):
         row_id = self._row()

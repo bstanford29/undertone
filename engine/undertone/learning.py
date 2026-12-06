@@ -447,7 +447,7 @@ def auto_learn(
             terms = dictionary.load_dictionary()["terms"]
             existing = next((term for term in terms if term.casefold() == term_key), None)
             if existing is not None:
-                dictionary.set_correction(produced, existing, only_if_new=True)
+                # No action is created here, so nothing could undo a pair: save none.
                 return {"status": "already_known", "term": existing}
             created_at = time.time()
             cursor = db.execute(
