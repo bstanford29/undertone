@@ -297,7 +297,12 @@ def read_dictionary(path: Path) -> dict[str, Any]:
     """Load a dictionary file for history mode without echoing any of it on failure."""
     try:
         loaded = yaml.safe_load(path.read_text()) or {}
-        return {"terms": list(loaded.get("terms") or []), "replacements": dict(loaded.get("replacements") or {})}
+        return {
+            "terms": list(loaded.get("terms") or []),
+            "replacements": dict(loaded.get("replacements") or {}),
+            "corrections": dict(loaded.get("corrections") or {}),
+            "context_corrections": dict(loaded.get("context_corrections") or {}),
+        }
     except Exception as exc:
         # The message of any parsing or conversion error can quote the file, which holds private terms.
         sys.exit(f"Could not read the dictionary at {path} ({type(exc).__name__}). Nothing was scored.")

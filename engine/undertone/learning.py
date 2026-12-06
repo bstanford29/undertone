@@ -180,7 +180,7 @@ def _activate_preparing_action(db: Any, action_id: int, term: str) -> None:
 def _complete_preparing_action(db: Any, action_id: int, term: str) -> str:
     """Finish a preparing action only while its ownership is still valid."""
     row = db.execute(
-        "SELECT status FROM learning_actions WHERE id = ?",
+        "SELECT status, produced FROM learning_actions WHERE id = ?",
         (action_id,),
     ).fetchone()
     if row is None or row[0] != "preparing":
@@ -188,6 +188,7 @@ def _complete_preparing_action(db: Any, action_id: int, term: str) -> str:
     if _dictionary_term(term.casefold()) is None:
         dictionary.add_term(term)
     _activate_preparing_action(db, action_id, term)
+    dictionary.set_correction(row[1], term)
     return "active"
 
 
@@ -379,6 +380,7 @@ def act(suggestion_id: int, action: str) -> dict[str, Any]:
             )
         if action == "add":
             _write_journaled_dictionary_term(db, write_id, row[2])
+            dictionary.set_correction(row[1], row[2])
         return {"suggestion_id": suggestion_id, "status": desired}
 
 
@@ -445,6 +447,7 @@ def auto_learn(
             terms = dictionary.load_dictionary()["terms"]
             existing = next((term for term in terms if term.casefold() == term_key), None)
             if existing is not None:
+                dictionary.set_correction(produced, existing, only_if_new=True)
                 return {"status": "already_known", "term": existing}
             created_at = time.time()
             cursor = db.execute(
@@ -516,26 +519,29 @@ def undo(action_id: int) -> dict[str, Any]:
             db.execute("BEGIN IMMEDIATE")
             _recover_dictionary_writes(db)
             row = db.execute(
-                "SELECT id, term, term_key, status FROM learning_actions WHERE id = ?",
+                "SELECT id, produced, term, term_key, status FROM learning_actions WHERE id = ?",
                 (action_id,),
             ).fetchone()
             if row is None:
                 raise ValueError("Unknown learning action")
-            if row[3] != "active":
-                return {"status": row[3], "action_id": action_id, "term": row[1]}
-            other = db.execute(
-                "SELECT 1 FROM learning_actions WHERE term_key = ? AND status = 'active' AND id != ? LIMIT 1",
-                (row[2], action_id),
-            ).fetchone()
-            if other is not None:
+            if row[4] != "active":
+                return {"status": row[4], "action_id": action_id, "term": row[2]}
+            other_rows = db.execute(
+                "SELECT produced FROM learning_actions WHERE term_key = ? AND status = 'active' AND id != ?",
+                (row[3], action_id),
+            ).fetchall()
+            if other_rows:
+                produced_key = row[1].casefold()
+                if not any(other_produced.casefold() == produced_key for (other_produced,) in other_rows):
+                    dictionary.remove_correction(row[1], row[2])
                 db.execute(
                     "UPDATE learning_actions SET status = 'undone' WHERE id = ? AND status = 'active'",
                     (action_id,),
                 )
-                return {"status": "preserved", "action_id": action_id, "term": row[1]}
-            result = dictionary.remove_unique_term(row[1])
+                return {"status": "preserved", "action_id": action_id, "term": row[2]}
+            result = dictionary.remove_unique_term(row[2], heard=row[1])
             db.execute(
                 "UPDATE learning_actions SET status = 'undone' WHERE id = ? AND status = 'active'",
                 (action_id,),
             )
-            return {"status": result, "action_id": action_id, "term": row[1]}
+            return {"status": result, "action_id": action_id, "term": row[2]}

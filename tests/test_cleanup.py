@@ -376,6 +376,38 @@ class CleanupTests(unittest.TestCase):
         call.assert_called_once()
         self.assertNotEqual(result["model"], "light")
 
+    def test_learned_correction_applies_on_short_path_without_model_call(self):
+        data = {"terms": ["Priya"], "replacements": {}, "corrections": {"Prea": "Priya"}, "context_corrections": {}}
+        with patch.object(cleanup, "_call_ollama") as call:
+            fixed = cleanup.clean_result("Send it to Prea today.", "medium", data, cfg())
+            unrelated = cleanup.clean_result("Check Preatty today.", "medium", data, cfg())
+        call.assert_not_called()
+        self.assertEqual(fixed["model"], "light")
+        self.assertEqual(fixed["clean_text"], "Send it to Priya today.")
+        self.assertEqual(unrelated["clean_text"], "Check Preatty today.")
+
+    def test_context_correction_is_not_replaced_blindly_and_routes_short_dictation_to_model(self):
+        data = {"terms": ["Kash"], "replacements": {}, "corrections": {}, "context_corrections": {"Cash": "Kash"}}
+        # Light and none paths never replace context_corrections blindly.
+        self.assertEqual(cleanup.clean_result("Tell Cash it is done.", "light", data, cfg())["clean_text"], "Tell Cash it is done.")
+        self.assertEqual(cleanup.clean_result("Tell Cash it is done.", "none", data, cfg())["clean_text"], "Tell Cash it is done.")
+
+        captured = []
+
+        def fake_call(system, raw, model, url, keep_alive, num_ctx=None):
+            captured.append((system, raw))
+            return "Tell Kash it is done."
+
+        with patch.object(cleanup, "_call_ollama", side_effect=fake_call):
+            short_match = cleanup.clean_result("Tell Cash it is done.", "medium", data, cfg())
+            short_other = cleanup.clean_result("Send the deck to Priya.", "medium", data, cfg())
+        self.assertEqual(len(captured), 1)
+        self.assertEqual(captured[0][1], "Tell Cash it is done.")
+        self.assertIn('"Cash" -> "Kash"', captured[0][0])
+        self.assertEqual(short_match["clean_text"], "Tell Kash it is done.")
+        self.assertEqual(short_match["model"], "qwen3.5:latest")
+        self.assertEqual(short_other["model"], "light")
+
 
 def _without_chunks(result):
     return {key: value for key, value in result.items() if key != "chunks_sent"}
@@ -716,6 +748,24 @@ class StreamCleanupTests(unittest.TestCase):
         committed = "".join(frame["chunk"] for frame in chunks)
         self.assertEqual(committed + result["clean_text"][len(committed):], result["clean_text"])
         self.assertIn("FOOBAR", result["clean_text"])
+
+    def test_holdback_applies_two_word_correction_across_commit_boundary(self):
+        dictionary = {
+            "terms": ["Tailscale"],
+            "replacements": {},
+            "corrections": {"tail scale": "Tailscale"},
+            "context_corrections": {},
+        }
+        self.assertEqual(cleanup._holdback_words(dictionary), 1)
+        deltas = ["alpha beta gamma delta epsilon zeta eta theta tail ", "scale"]
+        result, chunks = self._stream(deltas, dictionary=dictionary)
+        with patch.object(cleanup, "_call_ollama", return_value="".join(deltas)):
+            expected = cleanup.clean_result(self.RAW, "medium", dictionary, cfg())
+        self.assertEqual(_without_chunks(result), expected)
+        committed = "".join(frame["chunk"] for frame in chunks)
+        self.assertNotIn("tail", committed)
+        self.assertTrue(result["clean_text"].startswith(committed))
+        self.assertIn("Tailscale", result["clean_text"])
 
     def test_chunks_carry_leading_not_trailing_whitespace(self):
         deltas = ["one two three four five six ", "seven eight ", "nine ten"]

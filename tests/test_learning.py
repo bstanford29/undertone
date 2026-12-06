@@ -480,6 +480,55 @@ class LearningTests(unittest.TestCase):
         self.assertEqual(learning.undo(auto_result["action_id"])["status"], "superseded")
         self.assertIn("VELORA", dictionary.load_dictionary()["terms"])
 
+    def test_auto_learn_saves_pair_and_undo_removes_only_matching_pair(self):
+        row_id = self._row()
+        learned = learning.auto_learn("Prea", "Priya", row_id, "com.example.editor", enabled=True)
+        saved = dictionary.load_dictionary()
+        self.assertEqual(saved["corrections"], {"Prea": "Priya"})
+        self.assertEqual(saved["context_corrections"], {})
+
+        self.assertEqual(learning.undo(learned["action_id"])["status"], "removed")
+        after_undo = dictionary.load_dictionary()
+        self.assertNotIn("Priya", after_undo["terms"])
+        self.assertNotIn("Prea", after_undo["corrections"])
+
+        # If the pair was later repointed to another term, undo leaves it alone.
+        second = learning.auto_learn("Prea", "Priya", row_id, "com.example.editor", enabled=True)
+        dictionary.set_correction("Prea", "Pria")
+        self.assertEqual(learning.undo(second["action_id"])["status"], "removed")
+        self.assertEqual(dictionary.load_dictionary()["corrections"], {"Prea": "Pria"})
+
+    def test_auto_learn_already_known_saves_new_pair(self):
+        dictionary.add_term("Qwen")
+        row_id = self._row()
+        result = learning.auto_learn("Quinn", "Qwen", row_id, "com.example.editor", enabled=True)
+        self.assertEqual(result["status"], "already_known")
+        self.assertEqual(dictionary.load_dictionary()["corrections"], {"Quinn": "Qwen"})
+
+    def test_suggestion_add_saves_pair_to_expected_map(self):
+        row_id = self._row()
+        multi = learning.propose("tail scale", "Tailscale", row_id, "com.example.editor")
+        common = learning.propose("cash", "Kash", row_id, "com.example.editor")
+        self.assertEqual(learning.act(multi["id"], "add")["status"], "added")
+        self.assertEqual(learning.act(common["id"], "add")["status"], "added")
+        saved = dictionary.load_dictionary()
+        self.assertIn("Tailscale", saved["terms"])
+        self.assertIn("Kash", saved["terms"])
+        self.assertEqual(saved["corrections"].get("tail scale"), "Tailscale")
+        self.assertEqual(saved["context_corrections"].get("cash"), "Kash")
+
+    def test_remove_explicit_term_removes_all_pairs_for_that_term(self):
+        row_id = self._row()
+        learning.auto_learn("Prea", "Priya", row_id, "com.example.editor", enabled=True)
+        learning.auto_learn("prior", "Priya", row_id, "com.example.editor", enabled=True)
+        learning.auto_learn("Versel", "Vercel", row_id, "com.example.editor", enabled=True)
+        learning.remove_explicit_term("priya")
+        saved = dictionary.load_dictionary()
+        self.assertNotIn("Priya", saved["terms"])
+        self.assertNotIn("Prea", saved["corrections"])
+        self.assertNotIn("prior", saved["context_corrections"])
+        self.assertEqual(saved["corrections"].get("Versel"), "Vercel")
+
 
 if __name__ == "__main__":
     unittest.main()

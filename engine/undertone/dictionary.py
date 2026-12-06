@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import fcntl
+from functools import lru_cache
 import os
 import re
 import tempfile
@@ -28,8 +29,43 @@ DEFAULT_REPLACEMENTS = {
 
 # Rough cap on vocab prompt size. ~180 tokens at ~4 chars/token.
 VOCAB_CHAR_CAP = 180 * 4
+CONTEXT_CORRECTIONS_CHAR_CAP = VOCAB_CHAR_CAP
+WORDS_PATH = Path("/usr/share/dict/words")
+_COMMON_WORD_SUFFIXES = ("'s", "s", "es", "ed", "ing")
 
 _LOCK = threading.RLock()
+
+
+@lru_cache(maxsize=4)
+def _load_common_words(path: Path) -> frozenset[str] | None:
+    try:
+        with path.open(encoding="utf-8", errors="ignore") as f:
+            return frozenset(line.strip().lower() for line in f if line.strip())
+    except OSError:
+        return None
+
+
+def is_common_word(phrase: str) -> bool:
+    """True when ``phrase`` is a single common English word.
+
+    Falls back to True for any single word if the system word list cannot be
+    read, so ambiguous words stay in ``context_corrections`` rather than being
+    replaced blindly.
+    """
+    parts = phrase.strip().split()
+    if len(parts) != 1:
+        return False
+    words = _load_common_words(WORDS_PATH)
+    if words is None:
+        return True
+    word = parts[0].lower()
+    if word in words:
+        return True
+    for suffix in _COMMON_WORD_SUFFIXES:
+        if word.endswith(suffix) and len(word) > len(suffix):
+            if word[: -len(suffix)] in words:
+                return True
+    return False
 
 
 @contextmanager
@@ -48,7 +84,12 @@ def _dictionary_lock():
 
 
 def _write_defaults() -> None:
-    data = {"terms": DEFAULT_TERMS, "replacements": DEFAULT_REPLACEMENTS}
+    data = {
+        "terms": DEFAULT_TERMS,
+        "replacements": DEFAULT_REPLACEMENTS,
+        "corrections": {},
+        "context_corrections": {},
+    }
     _save_dictionary(data)
 
 
@@ -77,14 +118,26 @@ def _save_dictionary(data: dict[str, Any]) -> None:
 def _load_dictionary() -> dict[str, Any]:
     if not DICTIONARY_PATH.exists():
         _write_defaults()
-        return {"terms": list(DEFAULT_TERMS), "replacements": dict(DEFAULT_REPLACEMENTS)}
+        return {
+            "terms": list(DEFAULT_TERMS),
+            "replacements": dict(DEFAULT_REPLACEMENTS),
+            "corrections": {},
+            "context_corrections": {},
+        }
 
     with DICTIONARY_PATH.open() as f:
         loaded = yaml.safe_load(f) or {}
 
     terms = loaded.get("terms") or []
     replacements = loaded.get("replacements") or {}
-    return {"terms": list(terms), "replacements": dict(replacements)}
+    corrections = loaded.get("corrections") or {}
+    context_corrections = loaded.get("context_corrections") or {}
+    return {
+        "terms": list(terms),
+        "replacements": dict(replacements),
+        "corrections": dict(corrections),
+        "context_corrections": dict(context_corrections),
+    }
 
 
 def load_dictionary() -> dict[str, Any]:
@@ -109,28 +162,105 @@ def add_term(term: str) -> dict[str, Any]:
         return data
 
 
+def _drop_correction_if_matches(data: dict[str, Any], heard: str, term: str) -> bool:
+    heard_key = heard.strip().casefold()
+    term_key = term.strip().casefold()
+    changed = False
+    for bucket in ("corrections", "context_corrections"):
+        kept: dict[str, str] = {}
+        for key, value in data[bucket].items():
+            if str(key).casefold() == heard_key and str(value).casefold() == term_key:
+                changed = True
+            else:
+                kept[key] = value
+        data[bucket] = kept
+    return changed
+
+
+def _drop_corrections_for_term(data: dict[str, Any], term: str) -> bool:
+    term_key = term.strip().casefold()
+    changed = False
+    for bucket in ("corrections", "context_corrections"):
+        kept: dict[str, str] = {}
+        for key, value in data[bucket].items():
+            if str(value).casefold() == term_key:
+                changed = True
+            else:
+                kept[key] = value
+        data[bucket] = kept
+    return changed
+
+
 def remove_term(term: str) -> dict[str, Any]:
-    """Remove every case-insensitive occurrence of one vocabulary term."""
+    """Remove every case-insensitive occurrence of one vocabulary term and its pairs."""
     with _dictionary_lock():
         data = _load_dictionary()
         data["terms"] = [existing for existing in data["terms"] if existing.casefold() != term.casefold()]
+        _drop_corrections_for_term(data, term)
         _save_dictionary(data)
         return data
 
 
-def remove_unique_term(term: str) -> str:
+def remove_unique_term(term: str, *, heard: str | None = None) -> str:
     """Remove one uniquely matching term and report what happened atomically."""
     term_key = term.casefold()
     with _dictionary_lock():
         data = _load_dictionary()
         matches = [existing for existing in data["terms"] if existing.casefold() == term_key]
+        changed = _drop_correction_if_matches(data, heard, term) if heard is not None else False
         if not matches:
+            if changed:
+                _save_dictionary(data)
             return "absent"
         if len(matches) != 1:
+            if changed:
+                _save_dictionary(data)
             return "preserved"
         data["terms"] = [existing for existing in data["terms"] if existing.casefold() != term_key]
         _save_dictionary(data)
         return "removed"
+
+
+def set_correction(heard: str, term: str, *, only_if_new: bool = False) -> dict[str, Any]:
+    """Save a learned ``heard -> term`` pair in ``corrections`` or ``context_corrections``."""
+    heard = heard.strip()
+    term = term.strip()
+    if not heard or not term:
+        return load_dictionary()
+    bucket = "context_corrections" if is_common_word(heard) else "corrections"
+    other = "corrections" if bucket == "context_corrections" else "context_corrections"
+    heard_key = heard.casefold()
+    with _dictionary_lock():
+        data = _load_dictionary()
+        if only_if_new:
+            existing_value = next(
+                (value for key, value in data[bucket].items() if str(key).casefold() == heard_key),
+                None,
+            )
+            if existing_value == term and not any(
+                str(key).casefold() == heard_key for key in data[other]
+            ):
+                return data
+        data[other] = {
+            key: value for key, value in data[other].items() if str(key).casefold() != heard_key
+        }
+        # Most-recently-learned first, matching add_term's prompt cap behavior.
+        updated = {heard: term}
+        for key, value in data[bucket].items():
+            if str(key).casefold() != heard_key:
+                updated[key] = value
+        data[bucket] = updated
+        _save_dictionary(data)
+        return data
+
+
+def remove_correction(heard: str, term: str) -> dict[str, Any]:
+    """Remove one learned pair if it still points to ``term``."""
+    with _dictionary_lock():
+        data = _load_dictionary()
+        if _drop_correction_if_matches(data, heard, term):
+            _save_dictionary(data)
+        return data
 
 
 def set_replacement(phrase: str, replacement: str) -> dict[str, Any]:
@@ -153,10 +283,41 @@ def vocab_prompt(dictionary: dict[str, Any] | None = None) -> str:
     return joined
 
 
+def context_corrections_prompt(dictionary: dict[str, Any] | None = None) -> str:
+    """Format learned common-word pairs for the cleanup prompt, bounded in length."""
+    dictionary = load_dictionary() if dictionary is None else dictionary
+    entries = dictionary.get("context_corrections") or {}
+    joined = ""
+    for heard, term in entries.items():
+        heard_str = str(heard).strip()
+        term_str = str(term).strip()
+        if not heard_str or not term_str:
+            continue
+        item = f'"{heard_str}" -> "{term_str}"'
+        candidate = f"{joined}, {item}" if joined else item
+        if len(candidate) > CONTEXT_CORRECTIONS_CHAR_CAP:
+            break
+        joined = candidate
+    return joined
+
+
 def apply_replacements(text: str, dictionary: dict[str, Any] | None = None) -> str:
     dictionary = load_dictionary() if dictionary is None else dictionary
     replacements = dictionary.get("replacements", {})
     for phrase, replacement in replacements.items():
         pattern = re.compile(rf"(?<!\w){re.escape(phrase)}(?!\w)", re.IGNORECASE)
         text = pattern.sub(lambda match: replacement, text)
+    return text
+
+
+def apply_corrections(text: str, dictionary: dict[str, Any] | None = None) -> str:
+    """Apply exact, case-insensitive, whole-phrase learned corrections."""
+    dictionary = load_dictionary() if dictionary is None else dictionary
+    corrections = dictionary.get("corrections") or {}
+    for phrase, term in sorted(corrections.items(), key=lambda item: len(str(item[0])), reverse=True):
+        phrase_str = str(phrase)
+        if not phrase_str:
+            continue
+        pattern = re.compile(rf"(?<!\w){re.escape(phrase_str)}(?!\w)", re.IGNORECASE)
+        text = pattern.sub(lambda _match, replacement=str(term): replacement, text)
     return text

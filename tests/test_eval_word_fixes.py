@@ -194,6 +194,31 @@ class WordFixEvalTests(unittest.TestCase):
                     eval_word_fixes.main()
             self.assertNotIn("Prea", printed.getvalue() + report.read_text())
 
+    def test_history_cli_carries_corrections_and_context_corrections(self):
+        with eval_word_fixes.isolated_store() as root:
+            first = history.record("Send it to Prea today.", "Send it to Prea today.",
+                                   0, 0, 0, 0, "type", 1.0, app_bundle_id=eval_word_fixes.APP)
+            learning.auto_learn("Prea", "Priya", first, eval_word_fixes.APP, enabled=True)
+            learning.auto_learn("Cash", "Kash", first, eval_word_fixes.APP, enabled=True)
+            seen = {}
+
+            def capture_run_history(cases, level, config, data):
+                seen["data"] = data
+                return []
+
+            argv = [
+                "eval_word_fixes.py", "--level", "light",
+                "--history", str(root / "history.sqlite"),
+                "--dictionary", str(root / "dictionary.yaml"),
+            ]
+            with patch.object(cleanup, "_call_ollama", cleanup._call_ollama), patch.object(
+                sys, "argv", argv
+            ), patch.object(eval_word_fixes, "run_history", side_effect=capture_run_history):
+                with redirect_stdout(io.StringIO()):
+                    eval_word_fixes.main()
+        self.assertEqual(seen["data"]["corrections"], {"Prea": "Priya"})
+        self.assertEqual(seen["data"]["context_corrections"], {"Cash": "Kash"})
+
 
 class ScorecardTests(unittest.TestCase):
     def test_only_a_line_a_model_scored_may_sit_one_case_lower(self):

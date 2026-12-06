@@ -93,3 +93,35 @@ class DictionaryTests(unittest.TestCase):
                         fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
                 self.assertEqual(process.wait(timeout=2), 0)
                 self.assertIn('Concurrent', dictionary.load_dictionary()['terms'])
+
+    def test_dictionary_without_correction_keys_loads_and_behaves_as_before(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / 'dictionary.yaml'
+            path.write_text("terms:\n- Priya\nreplacements:\n  btw: by the way\n")
+            with patch.object(dictionary, 'DICTIONARY_DIR', root), patch.object(
+                dictionary, 'DICTIONARY_PATH', path
+            ):
+                loaded = dictionary.load_dictionary()
+        self.assertEqual(loaded['terms'], ['Priya'])
+        self.assertEqual(loaded['replacements'], {'btw': 'by the way'})
+        self.assertEqual(loaded['corrections'], {})
+        self.assertEqual(loaded['context_corrections'], {})
+        legacy = {'terms': ['Priya'], 'replacements': {'btw': 'by the way'}}
+        self.assertEqual(dictionary.apply_corrections('Send it to Prea', legacy), 'Send it to Prea')
+        self.assertEqual(dictionary.context_corrections_prompt(legacy), '')
+
+    def test_common_word_check_routes_single_common_words_and_fails_safe(self):
+        for word in ('cash', 'Win', 'wins', 'cashes', 'walked', 'running', "cash's"):
+            self.assertTrue(dictionary.is_common_word(word), f"expected common: {word}")
+        for phrase in ('Prea', 'Versel', 'tail scale', 'super base'):
+            self.assertFalse(dictionary.is_common_word(phrase), f"expected uncommon: {phrase}")
+        with patch.object(dictionary, 'WORDS_PATH', Path('/nonexistent/undertone/words')):
+            self.assertTrue(dictionary.is_common_word('Prea'))
+            self.assertFalse(dictionary.is_common_word('tail scale'))
+
+    def test_context_corrections_prompt_is_bounded(self):
+        many = {f'word{i}': f'Name{i}' for i in range(200)}
+        prompt = dictionary.context_corrections_prompt({'context_corrections': many})
+        self.assertTrue(prompt)
+        self.assertLessEqual(len(prompt), dictionary.CONTEXT_CORRECTIONS_CHAR_CAP)

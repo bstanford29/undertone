@@ -398,16 +398,35 @@ def strip_filler_sounds(text: str) -> str:
     return stripped.strip(" \t,")
 
 
+def mentions_context_correction(text: str, dictionary: dict[str, Any] | None) -> bool:
+    """True when ``text`` contains any ``context_corrections`` heard word as a whole word."""
+    entries = (dictionary or {}).get("context_corrections") or {}
+    for phrase in entries:
+        phrase_str = str(phrase).strip()
+        if not phrase_str:
+            continue
+        if re.search(rf"(?<!\w){re.escape(phrase_str)}(?!\w)", text, re.IGNORECASE):
+            return True
+    return False
+
+
 def _prompt_for(
     dictionary: dict[str, Any], config: dict[str, Any], app: str | None, level: str = "medium"
 ) -> str:
-    from .dictionary import vocab_prompt
+    from .dictionary import context_corrections_prompt, vocab_prompt
 
     if level == "high":
         template = HIGH_TIDY_SYSTEM_PROMPT if tidy_enabled(config) else HIGH_SYSTEM_PROMPT
     else:
         template = TIDY_SYSTEM_PROMPT if tidy_enabled(config) else SYSTEM_PROMPT
     prompt = template.format(vocab=vocab_prompt(dictionary))
+    pairs = context_corrections_prompt(dictionary)
+    if pairs:
+        prompt += (
+            "\nSpeech recognition sometimes mishears a name or term as an ordinary word: "
+            f"{pairs}. Change the heard word only when the sentence uses it as that name or term; "
+            "leave the ordinary word alone."
+        )
     variants = config.get("app_prompt_variants") or config.get("prompt_variants") or {}
     if app and isinstance(variants, dict):
         variant = variants.get(app)
@@ -439,9 +458,10 @@ def _ratio_ok(output: str, raw_word_count: int) -> bool:
 
 
 def _postprocess(value: str, dictionary: dict[str, Any]) -> str:
-    from .dictionary import apply_replacements
+    from .dictionary import apply_corrections, apply_replacements
 
     value = apply_replacements(value, dictionary)
+    value = apply_corrections(value, dictionary)
     value = apply_term_casing(value, dictionary)
     return _remove_em_dashes(value)
 
@@ -550,8 +570,9 @@ def _fallback_after_primary(
 
 def _holdback_words(dictionary: dict[str, Any]) -> int:
     replacements = (dictionary or {}).get("replacements") or {}
+    corrections = (dictionary or {}).get("corrections") or {}
     longest = 0
-    for phrase in replacements:
+    for phrase in (*replacements, *corrections):
         if not phrase:
             continue
         longest = max(longest, len(str(phrase).split()))
@@ -713,10 +734,17 @@ def clean_result(
 
     short_utterance_words = config.get("short_utterance_words", DEFAULT_SHORT_UTTERANCE_WORDS)
     spoken_correction = applies_self_corrections(level, config) and mentions_correction(raw)
-    if level in ("medium", "high") and raw_word_count <= short_utterance_words and not spoken_correction:
+    context_correction = mentions_context_correction(raw, dictionary)
+    if (
+        level in ("medium", "high")
+        and raw_word_count <= short_utterance_words
+        and not spoken_correction
+        and not context_correction
+    ):
         # Too short for the LLM to earn its latency; use the deterministic
         # light path instead and skip the network call entirely. A short
-        # correction ("Tuesday, sorry, Wednesday") still goes to the model.
+        # correction ("Tuesday, sorry, Wednesday") or a learned common word
+        # still goes to the model.
         candidate = _postprocess(_light_clean(raw), dictionary)
         short = not _ratio_ok(candidate, raw_word_count)
         output = _raw_fallback_text(raw) if short else candidate
