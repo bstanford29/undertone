@@ -1,0 +1,36 @@
+{
+ "medium/qwen3.5:27b-nvfp4": {
+  "commit": "5e8a393",
+  "metrics": {
+   "Brain-dump tidy cases": [
+    30,
+    34
+   ],
+   "Fix sticks, long dictation": [
+    17,
+    19
+   ],
+   "Fix sticks, short dictation": [
+    4,
+    19
+   ],
+   "Unrelated text left alone": [
+    7,
+    7
+   ],
+   "Whole loop, long dictation": [
+    8,
+    19
+   ],
+   "Whole loop, short dictation": [
+    0,
+    19
+   ],
+   "Word fix is noticed": [
+    10,
+    19
+   ]
+  },
+  "saved": "2026-12-06"
+ }
+}
