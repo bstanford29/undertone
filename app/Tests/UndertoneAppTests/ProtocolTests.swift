@@ -972,6 +972,53 @@ final class ProtocolTests: XCTestCase {
                        LearningCandidate(produced: "Quinn", replacement: "Qwen", reason: "already_known"))
     }
 
+    func testLearningCandidateDetectsSplitAndCapitalsOnlyFixes() {
+        XCTAssertEqual(
+            EditWatcher.candidate(
+                produced: "Connect over tail scale today",
+                replacement: "Connect over Tailscale today",
+                knownTerms: []
+            ),
+            LearningCandidate(produced: "tail scale", replacement: "Tailscale", reason: "capitalized")
+        )
+        XCTAssertEqual(
+            EditWatcher.candidate(
+                produced: "Check the super base logs",
+                replacement: "Check the Supabase logs",
+                knownTerms: []
+            ),
+            LearningCandidate(produced: "super base", replacement: "Supabase", reason: "capitalized")
+        )
+        XCTAssertNil(EditWatcher.candidate(produced: "Do it now", replacement: "Do Now", knownTerms: []))
+        XCTAssertNil(EditWatcher.candidate(produced: "Run a b c d now", replacement: "Run Abcd now", knownTerms: []))
+        XCTAssertEqual(
+            EditWatcher.candidate(
+                produced: "Push it to Github.",
+                replacement: "Push it to GitHub.",
+                knownTerms: []
+            ),
+            LearningCandidate(produced: "Github", replacement: "GitHub", reason: "capitalized")
+        )
+        XCTAssertNil(EditWatcher.candidate(produced: "quinn", replacement: "Quinn", knownTerms: []))
+        XCTAssertNil(EditWatcher.candidate(produced: "Use Quinn on Valora", replacement: "Use Qwen on Velora", knownTerms: []))
+        XCTAssertNil(EditWatcher.candidate(produced: "Use Github on Macos", replacement: "Use GitHub on macOS", knownTerms: []))
+        XCTAssertNil(
+            EditWatcher.candidate(
+                produced: "Connect over tail scale today",
+                replacement: "Connect over Tailscale today",
+                knownTerms: ["tailscale"]
+            )
+        )
+        XCTAssertEqual(
+            EditWatcher.alreadyKnownCandidate(
+                produced: "Connect over tail scale today",
+                replacement: "Connect over Tailscale today",
+                knownTerms: ["tailscale"]
+            ),
+            LearningCandidate(produced: "tail scale", replacement: "Tailscale", reason: "already_known")
+        )
+    }
+
     func testCorrectionLearningNoticePolicyUsesExactSafeStatesAndCopy() {
         XCTAssertTrue(AppModel.canShowLearningNotice(for: .idle))
         XCTAssertTrue(AppModel.canShowLearningNotice(for: .notice("Saved")))

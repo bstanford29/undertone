@@ -317,25 +317,91 @@ final class EditWatcher {
         return String(decoding: currentUnits[start..<end], as: UTF16.self)
     }
 
+    nonisolated static func editDistance(_ first: String, _ second: String) -> Int {
+        let a = Array(first)
+        let b = Array(second)
+        if a.isEmpty { return b.count }
+        if b.isEmpty { return a.count }
+        var previous = Array(0...b.count)
+        for (i, aChar) in a.enumerated() {
+            var current = [i + 1]
+            current.reserveCapacity(b.count + 1)
+            for (j, bChar) in b.enumerated() {
+                let cost = aChar == bChar ? 0 : 1
+                current.append(min(
+                    previous[j + 1] + 1,
+                    current[j] + 1,
+                    previous[j] + cost
+                ))
+            }
+            previous = current
+        }
+        return previous[b.count]
+    }
+
     nonisolated static func candidate(produced: String, replacement: String, knownTerms: Set<String>) -> LearningCandidate? {
         let oldWords = produced.split(whereSeparator: \.isWhitespace).map(String.init)
         let newWords = replacement.split(whereSeparator: \.isWhitespace).map(String.init)
         let oldClean = oldWords.map { $0.trimmingCharacters(in: CharacterSet.punctuationCharacters) }
         let newClean = newWords.map { $0.trimmingCharacters(in: CharacterSet.punctuationCharacters) }
-        guard oldClean.count == newClean.count else { return nil }
-        let changed = zip(oldClean, newClean).enumerated().filter { _, pair in
-            pair.0.caseInsensitiveCompare(pair.1) != .orderedSame
-        }
-        guard changed.count == 1 else { return nil }
-        for (_, pair) in changed {
+        if oldClean.count == newClean.count {
+            let changed = zip(oldClean, newClean).enumerated().filter { _, pair in
+                pair.0.caseInsensitiveCompare(pair.1) != .orderedSame
+            }
+            if changed.count == 1 {
+                for (_, pair) in changed {
+                    let oldWord = pair.0
+                    let clean = pair.1
+                    guard let first = clean.first, clean.count > 1 else { continue }
+                    let known = knownTerms.contains(clean.lowercased())
+                    guard !known else { continue }
+                    return LearningCandidate(produced: oldWord, replacement: clean, reason: first.isUppercase ? "capitalized" : "unknown")
+                }
+                return nil
+            }
+            guard changed.isEmpty else { return nil }
+            let caseChanged = zip(oldClean, newClean).filter { pair in
+                pair.0 != pair.1
+            }
+            guard caseChanged.count == 1, let pair = caseChanged.first else { return nil }
             let oldWord = pair.0
             let clean = pair.1
-            guard let first = clean.first, clean.count > 1 else { continue }
-            let known = knownTerms.contains(clean.lowercased())
-            guard !known else { continue }
-            return LearningCandidate(produced: oldWord, replacement: clean, reason: first.isUppercase ? "capitalized" : "unknown")
+            guard clean.count > 1, clean.dropFirst().contains(where: \.isUppercase) else { return nil }
+            guard !knownTerms.contains(clean.lowercased()) else { return nil }
+            return LearningCandidate(produced: oldWord, replacement: clean, reason: "capitalized")
         }
-        return nil
+        let diff = oldClean.count - newClean.count
+        guard diff == 1 || diff == 2, !newClean.isEmpty else { return nil }
+        var prefix = 0
+        while prefix < newClean.count,
+              oldClean[prefix].caseInsensitiveCompare(newClean[prefix]) == .orderedSame {
+            prefix += 1
+        }
+        var suffix = 0
+        while suffix < newClean.count - prefix,
+              oldClean[oldClean.count - suffix - 1].caseInsensitiveCompare(newClean[newClean.count - suffix - 1]) == .orderedSame {
+            suffix += 1
+        }
+        let oldMiddle = oldClean[prefix ..< (oldClean.count - suffix)]
+        let newMiddle = newClean[prefix ..< (newClean.count - suffix)]
+        guard (2...3).contains(oldMiddle.count), newMiddle.count == 1,
+              oldMiddle.allSatisfy({ !$0.isEmpty }),
+              let clean = newMiddle.first, let first = clean.first, clean.count > 1 else {
+            return nil
+        }
+        let joined = oldMiddle.joined().lowercased()
+        let target = clean.lowercased()
+        guard let joinedFirst = joined.first, let targetFirst = target.first,
+              joinedFirst == targetFirst,
+              editDistance(joined, target) <= min(2, clean.count / 3) else {
+            return nil
+        }
+        guard !knownTerms.contains(target) else { return nil }
+        return LearningCandidate(
+            produced: oldMiddle.joined(separator: " "),
+            replacement: clean,
+            reason: first.isUppercase ? "capitalized" : "unknown"
+        )
     }
 
     nonisolated static func alreadyKnownCandidate(

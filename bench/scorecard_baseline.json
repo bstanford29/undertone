@@ -1,6 +1,6 @@
 {
  "medium/qwen3.5:27b-nvfp4": {
-  "commit": "5a4f21a",
+  "commit": "cc0ef3f",
   "metrics": {
    "Brain-dump tidy cases": [
     30,
@@ -13,7 +13,7 @@
     "1ded41b414c3"
    ],
    "Fix sticks, short dictation": [
-    14,
+    19,
     19,
     "1ded41b414c3"
    ],
@@ -23,17 +23,17 @@
     "1ded41b414c3"
    ],
    "Whole loop, long dictation": [
-    10,
+    19,
     19,
     "1ded41b414c3"
    ],
    "Whole loop, short dictation": [
-    10,
+    19,
     19,
     "1ded41b414c3"
    ],
    "Word fix is noticed": [
-    10,
+    19,
     19,
     "1ded41b414c3"
    ]

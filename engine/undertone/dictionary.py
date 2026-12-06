@@ -240,6 +240,10 @@ def _put_correction(data: dict[str, Any], heard: str, term: str, *, replace: boo
     if not heard or not term:
         return
     heard_key = heard.casefold()
+    if heard_key == term.casefold():
+        # A capitals-only fix needs no pair: term casing already rewrites
+        # every casing of a known term.
+        return
     if not replace:
         for bucket in ("corrections", "context_corrections"):
             for key, value in data[bucket].items():

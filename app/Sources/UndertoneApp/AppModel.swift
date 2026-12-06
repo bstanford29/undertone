@@ -1258,7 +1258,10 @@ final class AppModel: ObservableObject {
                 _ = try await engine.request(op: "history.update", fields: [
                     "row_id": .number(Double(rowID)), "edited_text": .string(editedText)
                 ])
-                guard candidate.reason != "already_known" else { return }
+                guard candidate.reason != "already_known" else {
+                    try await proposeEdit(candidate: candidate, rowID: rowID, appBundleID: receipt.appBundleID)
+                    return
+                }
                 guard learnFromCorrections else {
                     try await proposeEdit(candidate: candidate, rowID: rowID, appBundleID: receipt.appBundleID)
                     return

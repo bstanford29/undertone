@@ -702,6 +702,67 @@ class LearningTests(unittest.TestCase):
         self.assertNotIn("Cache", saved["terms"])
         self.assertEqual(saved["context_corrections"], {"cash": "Kash"})
 
+    def test_auto_learn_split_saves_pair_and_undo_removes_it(self):
+        row_id = self._row()
+        words_file = Path(self.temporary.name) / "words"
+        words_file.write_text("into\nnow\n")
+        with patch.object(dictionary, "WORDS_PATH", words_file):
+            learned = learning.auto_learn("tail scale", "Tailscale", row_id, "com.example.editor", enabled=True)
+            self.assertEqual(learned["status"], "learned")
+            saved = dictionary.load_dictionary()
+            self.assertIn("Tailscale", saved["terms"])
+            self.assertEqual(saved["corrections"].get("tail scale"), "Tailscale")
+            self.assertEqual(saved["context_corrections"], {})
+
+            supabase = learning.auto_learn("super base", "Supabase", row_id, "com.example.editor", enabled=True)
+            self.assertEqual(supabase["status"], "learned")
+            self.assertEqual(dictionary.load_dictionary()["corrections"].get("super base"), "Supabase")
+
+            self.assertEqual(learning.undo(learned["action_id"])["status"], "removed")
+            after_undo = dictionary.load_dictionary()
+            self.assertNotIn("Tailscale", after_undo["terms"])
+            self.assertNotIn("tail scale", after_undo["corrections"])
+
+    def test_auto_learn_refuses_non_split_common_word_and_four_word_produced(self):
+        row_id = self._row()
+        words_file = Path(self.temporary.name) / "words"
+        words_file.write_text("into\nnow\n")
+        with patch.object(dictionary, "WORDS_PATH", words_file):
+            with self.assertRaises(ValueError):
+                learning.auto_learn("it now", "Now", row_id, "com.example.editor", enabled=True)
+            with self.assertRaises(ValueError):
+                learning.auto_learn("in to", "into", row_id, "com.example.editor", enabled=True)
+            with self.assertRaises(ValueError):
+                learning.auto_learn("one two three four", "Onetwothreefour", row_id, "com.example.editor", enabled=True)
+
+    def test_case_only_special_casing_learns_term_only_and_refuses_ordinary_caps(self):
+        row_id = self._row()
+        learned = learning.auto_learn("Github", "GitHub", row_id, "com.example.editor", enabled=True)
+        self.assertEqual(learned["status"], "learned")
+        saved = dictionary.load_dictionary()
+        self.assertIn("GitHub", saved["terms"])
+        self.assertEqual(saved["corrections"], {})
+        self.assertEqual(saved["context_corrections"], {})
+
+        already = learning.auto_learn("Github", "GitHub", row_id, "com.example.editor", enabled=True)
+        self.assertEqual(already["status"], "already_known")
+        self.assertEqual(dictionary.load_dictionary()["corrections"], {})
+        self.assertEqual(dictionary.load_dictionary()["context_corrections"], {})
+
+        suggestion = learning.propose("Github", "GitHub", row_id, "com.example.editor")
+        self.assertIsNotNone(suggestion)
+        self.assertEqual(learning.act(suggestion["id"], "add")["status"], "added")
+        after_add = dictionary.load_dictionary()
+        self.assertIn("GitHub", after_add["terms"])
+        self.assertEqual(after_add["corrections"], {})
+        self.assertEqual(after_add["context_corrections"], {})
+
+        for produced, replacement in (("the", "The"), ("github", "Github"), ("GitHub", "GitHub")):
+            with self.assertRaises(ValueError):
+                learning.auto_learn(produced, replacement, row_id, "com.example.editor", enabled=True)
+            with self.assertRaises(ValueError):
+                learning.propose(produced, replacement, row_id, "com.example.editor")
+
 
 if __name__ == "__main__":
     unittest.main()
