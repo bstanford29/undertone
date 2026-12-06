@@ -386,6 +386,44 @@ class CleanupTests(unittest.TestCase):
         self.assertEqual(fixed["clean_text"], "Send it to Priya today.")
         self.assertEqual(unrelated["clean_text"], "Check Preatty today.")
 
+    def test_expanding_rule_cannot_hide_words_the_model_dropped(self):
+        raw = "btw one two three four five six seven eight nine"
+        dictionary = {"terms": [], "replacements": {"btw": "by the way"}}
+        # The model kept 4 of 10 words. The replacement then makes it 6.
+        with patch.object(cleanup, "_call_ollama", return_value="btw one two three"):
+            result = cleanup.clean_result(raw, "medium", dictionary, cfg())
+        self.assertTrue(result["guard_fired"])
+        self.assertTrue(result["primary_short"])
+        self.assertEqual(result["clean_text"].lower().rstrip(".").split(), raw.split())
+
+    def test_shortening_pair_still_answers_to_the_guard(self):
+        raw = "one two three four tail scale seven eight nine ten"
+        dictionary = {"terms": ["Tailscale"], "corrections": {"tail scale": "Tailscale"}}
+        # The model kept 6 of 10 words. The pair then makes it 5.
+        with patch.object(cleanup, "_call_ollama", return_value="one two three four tail scale"):
+            result = cleanup.clean_result(raw, "medium", dictionary, cfg())
+        self.assertTrue(result["guard_fired"])
+        self.assertEqual(result["clean_text"].lower().rstrip(".").split(), raw.split())
+
+    def test_learned_pair_never_rewrites_a_replacement_the_user_wrote(self):
+        dictionary = {
+            "terms": [],
+            "replacements": {"my sig": "Thanks, Priya"},
+            "corrections": {"Priya": "Briya", "Preeah": "Priya"},
+        }
+        result = cleanup.clean_result("Ask Preeah then add my sig", "none", dictionary, cfg())
+        self.assertEqual(result["clean_text"], "Ask Priya then add Thanks, Priya")
+
+    def test_short_dictation_is_not_sent_to_the_model_for_a_pair_the_prompt_left_out(self):
+        filler = {f"word{index}": f"Name{index}" for index in range(200)}
+        data = {"terms": ["Kash"], "replacements": {}, "corrections": {}, "context_corrections": {**filler, "Cash": "Kash"}}
+        self.assertNotIn('"Cash"', cleanup._prompt_for(data, cfg(), None))
+        with patch.object(cleanup, "_call_ollama") as call:
+            result = cleanup.clean_result("Tell Cash it is done.", "medium", data, cfg())
+        call.assert_not_called()
+        self.assertEqual(result["model"], "light")
+        self.assertEqual(result["clean_text"], "Tell Cash it is done.")
+
     def test_context_correction_is_not_replaced_blindly_and_routes_short_dictation_to_model(self):
         data = {"terms": ["Kash"], "replacements": {}, "corrections": {}, "context_corrections": {"Cash": "Kash"}}
         # Light and none paths never replace context_corrections blindly.
@@ -678,6 +716,22 @@ class LongTranscriptTests(unittest.TestCase):
         holder = next(piece for piece in pieces if "Tuesday" in piece)
         self.assertIn("Tuesday sorry Wednesday at two", holder)
 
+    def test_a_run_on_is_never_cut_inside_a_dictionary_phrase(self):
+        # The even cut would fall at word 140, between "tail" and "scale".
+        words = ["word"] * 139 + ["tail", "scale"] + ["word"] * 139
+        text = " ".join(words)
+        dictionary = {"terms": [], "replacements": {}, "corrections": {"tail scale": "Tailscale"}}
+        self.assertTrue(cleanup.split_for_cleanup(text)[0].endswith(" tail"))
+        pieces = cleanup.split_for_cleanup(text, dictionary=dictionary)
+        self.assertEqual(" ".join(pieces), text)
+        self.assertEqual(sum("tail scale" in piece for piece in pieces), 1)
+
+        with patch.object(cleanup, "_call_ollama", side_effect=lambda system, raw, *args, **kwargs: raw):
+            result = cleanup.clean_result(text, "medium", dictionary, cfg())
+        self.assertEqual(result["pieces"], 2)
+        self.assertIn("Tailscale", result["clean_text"])
+        self.assertNotIn("tail", result["clean_text"])
+
     def test_a_long_run_on_is_split_into_even_parts(self):
         text = " ".join(["word"] * 280)
         pieces = cleanup.split_for_cleanup(text)
@@ -766,6 +820,64 @@ class StreamCleanupTests(unittest.TestCase):
         self.assertNotIn("tail", committed)
         self.assertTrue(result["clean_text"].startswith(committed))
         self.assertIn("Tailscale", result["clean_text"])
+
+    def test_start_of_a_phrase_is_never_typed_before_its_end_arrives(self):
+        dictionary = {
+            "terms": ["Tailscale"],
+            "replacements": {},
+            "corrections": {"tail scale": "Tailscale"},
+            "context_corrections": {},
+        }
+        # "tail" and "scale" are both complete words when the second delta lands.
+        deltas = ["alpha beta gamma delta epsilon zeta eta tail ", "scale ", "theta"]
+        result, chunks = self._stream(deltas, dictionary=dictionary)
+        with patch.object(cleanup, "_call_ollama", return_value="".join(deltas)):
+            expected = cleanup.clean_result(self.RAW, "medium", dictionary, cfg())
+        self.assertEqual(_without_chunks(result), expected)
+        committed = "".join(frame["chunk"] for frame in chunks)
+        self.assertTrue(chunks)
+        self.assertNotIn("tail", committed)
+        self.assertTrue(result["clean_text"].startswith(committed))
+        self.assertEqual(result["clean_text"], "alpha beta gamma delta epsilon zeta eta Tailscale theta")
+
+    def test_multi_word_term_keeps_its_casing_across_a_commit_boundary(self):
+        dictionary = {"terms": ["Claude Code"], "replacements": {}}
+        deltas = ["alpha beta gamma delta epsilon zeta eta claude ", "code ", "theta"]
+        result, chunks = self._stream(deltas, dictionary=dictionary)
+        with patch.object(cleanup, "_call_ollama", return_value="".join(deltas)):
+            expected = cleanup.clean_result(self.RAW, "medium", dictionary, cfg())
+        self.assertEqual(_without_chunks(result), expected)
+        self.assertIn("Claude Code", result["clean_text"])
+
+    def test_nothing_is_typed_until_the_typed_text_keeps_sixty_percent(self):
+        dictionary = {"terms": ["Tailscale"], "replacements": {}, "corrections": {"tail scale": "Tailscale"}}
+        # Six model words pass the raw count. The pair makes them five: under 60% of ten.
+        short = "one two three four tail scale"
+        with patch.object(cleanup, "_call_ollama", return_value=short):
+            expected = cleanup.clean_result(self.RAW, "medium", dictionary, cfg())
+            result, chunks = self._stream([short + " "], dictionary=dictionary)
+        self.assertEqual(chunks, [])
+        self.assertEqual(result["chunks_sent"], 0)
+        self.assertTrue(result["guard_fired"])
+        self.assertEqual(_without_chunks(result), expected)
+        self.assertGreaterEqual(len(result["clean_text"].split()), 6)
+
+        # With more words on the way, typing starts once the typed text holds 60%.
+        deltas = [short + " ", "seven eight nine ten"]
+        result, chunks = self._stream(deltas, dictionary=dictionary)
+        self.assertFalse(result["guard_fired"])
+        self.assertGreaterEqual(len(chunks[0]["chunk"].split()), 6)
+        self.assertEqual(result["clean_text"], "one two three four Tailscale seven eight nine ten")
+
+    def test_stream_does_not_let_an_expanding_rule_hide_dropped_words(self):
+        raw = "btw one two three four five six seven eight nine"
+        dictionary = {"terms": [], "replacements": {"btw": "by the way"}}
+        with patch.object(cleanup, "_call_ollama", return_value="btw one two three"):
+            expected = cleanup.clean_result(raw, "medium", dictionary, cfg())
+            result, chunks = self._stream(["btw one two three"], dictionary=dictionary, raw=raw)
+        self.assertEqual(chunks, [])
+        self.assertTrue(result["guard_fired"])
+        self.assertEqual(_without_chunks(result), expected)
 
     def test_chunks_carry_leading_not_trailing_whitespace(self):
         deltas = ["one two three four five six ", "seven eight ", "nine ten"]

@@ -31,7 +31,12 @@ DEFAULT_REPLACEMENTS = {
 VOCAB_CHAR_CAP = 180 * 4
 CONTEXT_CORRECTIONS_CHAR_CAP = VOCAB_CHAR_CAP
 WORDS_PATH = Path("/usr/share/dict/words")
-_COMMON_WORD_SUFFIXES = ("'s", "s", "es", "ed", "ing")
+_COMMON_WORD_SUFFIXES = ("'s", "s", "es", "ed", "ing", "n't", "'ll", "'re", "'ve", "'d", "'m")
+# Contractions whose first part is not a word on its own.
+_IRREGULAR_CONTRACTIONS = frozenset({"can't", "won't", "shan't", "ain't", "y'all", "o'clock", "ma'am"})
+_APOSTROPHES = str.maketrans({"\u2019": "'", "\u2018": "'", "\u02bc": "'"})
+# Characters that could end the quoted pair format inside the cleanup prompt.
+_PROMPT_UNSAFE = frozenset('"\\\u201c\u201d\u201e\u201f\u00ab\u00bb')
 
 _LOCK = threading.RLock()
 
@@ -58,8 +63,8 @@ def is_common_word(phrase: str) -> bool:
     words = _load_common_words(WORDS_PATH)
     if words is None:
         return True
-    word = parts[0].lower()
-    if word in words:
+    word = parts[0].lower().translate(_APOSTROPHES)
+    if word in words or word in _IRREGULAR_CONTRACTIONS:
         return True
     for suffix in _COMMON_WORD_SUFFIXES:
         if word.endswith(suffix) and len(word) > len(suffix):
@@ -150,7 +155,12 @@ def save_dictionary(data: dict[str, Any]) -> None:
         _save_dictionary(data)
 
 
-def add_term(term: str) -> dict[str, Any]:
+def add_term(term: str, heard: str | None = None, *, replace_pair: bool = True) -> dict[str, Any]:
+    """Add a term. With ``heard``, save the ``heard -> term`` pair in the same write.
+
+    One write means an interruption leaves both or neither. ``replace_pair=False``
+    keeps a pair that already sends ``heard`` to a different term.
+    """
     with _dictionary_lock():
         data = _load_dictionary()
         terms = data["terms"]
@@ -158,6 +168,8 @@ def add_term(term: str) -> dict[str, Any]:
         terms = [t for t in terms if t.casefold() != term.casefold()]
         terms.insert(0, term)
         data["terms"] = terms
+        if heard is not None:
+            _put_correction(data, heard, term, replace=replace_pair)
         _save_dictionary(data)
         return data
 
@@ -221,26 +233,36 @@ def remove_unique_term(term: str, *, heard: str | None = None) -> str:
         return "removed"
 
 
-def set_correction(heard: str, term: str) -> dict[str, Any]:
-    """Save a learned ``heard -> term`` pair in ``corrections`` or ``context_corrections``."""
+def _put_correction(data: dict[str, Any], heard: str, term: str, *, replace: bool = True) -> None:
+    """Put one ``heard -> term`` pair into loaded dictionary data."""
     heard = heard.strip()
     term = term.strip()
     if not heard or not term:
-        return load_dictionary()
+        return
+    heard_key = heard.casefold()
+    if not replace:
+        for bucket in ("corrections", "context_corrections"):
+            for key, value in data[bucket].items():
+                if str(key).casefold() == heard_key and str(value).casefold() != term.casefold():
+                    return
     bucket = "context_corrections" if is_common_word(heard) else "corrections"
     other = "corrections" if bucket == "context_corrections" else "context_corrections"
-    heard_key = heard.casefold()
+    data[other] = {
+        key: value for key, value in data[other].items() if str(key).casefold() != heard_key
+    }
+    # Most-recently-learned first, matching add_term's prompt cap behavior.
+    updated = {heard: term}
+    for key, value in data[bucket].items():
+        if str(key).casefold() != heard_key:
+            updated[key] = value
+    data[bucket] = updated
+
+
+def set_correction(heard: str, term: str) -> dict[str, Any]:
+    """Save a learned ``heard -> term`` pair in ``corrections`` or ``context_corrections``."""
     with _dictionary_lock():
         data = _load_dictionary()
-        data[other] = {
-            key: value for key, value in data[other].items() if str(key).casefold() != heard_key
-        }
-        # Most-recently-learned first, matching add_term's prompt cap behavior.
-        updated = {heard: term}
-        for key, value in data[bucket].items():
-            if str(key).casefold() != heard_key:
-                updated[key] = value
-        data[bucket] = updated
+        _put_correction(data, heard, term)
         _save_dictionary(data)
         return data
 
@@ -274,22 +296,44 @@ def vocab_prompt(dictionary: dict[str, Any] | None = None) -> str:
     return joined
 
 
-def context_corrections_prompt(dictionary: dict[str, Any] | None = None) -> str:
-    """Format learned common-word pairs for the cleanup prompt, bounded in length."""
+def _prompt_safe(value: str) -> bool:
+    return all(char.isprintable() and char not in _PROMPT_UNSAFE for char in value)
+
+
+def prompt_context_pairs(dictionary: dict[str, Any] | None = None) -> list[tuple[str, str]]:
+    """The learned common-word pairs the cleanup prompt carries, bounded in length.
+
+    Routing a short dictation to the model uses this same list, so a model call
+    is never spent on a pair the prompt left out. A pair with a quote, a
+    backslash or a non-printing character could end the quoted format inside
+    the prompt, so it is left out.
+    """
     dictionary = load_dictionary() if dictionary is None else dictionary
     entries = dictionary.get("context_corrections") or {}
-    joined = ""
+    pairs: list[tuple[str, str]] = []
+    length = 0
     for heard, term in entries.items():
         heard_str = str(heard).strip()
         term_str = str(term).strip()
         if not heard_str or not term_str:
             continue
-        item = f'"{heard_str}" -> "{term_str}"'
-        candidate = f"{joined}, {item}" if joined else item
-        if len(candidate) > CONTEXT_CORRECTIONS_CHAR_CAP:
+        if not _prompt_safe(heard_str) or not _prompt_safe(term_str):
+            continue
+        item = _pair_item(heard_str, term_str)
+        length += len(item) + (2 if pairs else 0)
+        if length > CONTEXT_CORRECTIONS_CHAR_CAP:
             break
-        joined = candidate
-    return joined
+        pairs.append((heard_str, term_str))
+    return pairs
+
+
+def _pair_item(heard: str, term: str) -> str:
+    return f'"{heard}" -> "{term}"'
+
+
+def context_corrections_prompt(dictionary: dict[str, Any] | None = None) -> str:
+    """Format learned common-word pairs for the cleanup prompt, bounded in length."""
+    return ", ".join(_pair_item(heard, term) for heard, term in prompt_context_pairs(dictionary))
 
 
 def apply_replacements(text: str, dictionary: dict[str, Any] | None = None) -> str:
@@ -301,14 +345,27 @@ def apply_replacements(text: str, dictionary: dict[str, Any] | None = None) -> s
     return text
 
 
+@lru_cache(maxsize=8)
+def _corrections_matcher(pairs: tuple[tuple[str, str], ...]) -> tuple[re.Pattern[str], tuple[str, ...]] | None:
+    ordered = sorted((pair for pair in pairs if pair[0]), key=lambda pair: len(pair[0]), reverse=True)
+    if not ordered:
+        return None
+    # One group per phrase, longest first, so the match says which pair it is.
+    alternatives = "|".join(f"({re.escape(phrase)})" for phrase, _term in ordered)
+    pattern = re.compile(rf"(?<!\w)(?:{alternatives})(?!\w)", re.IGNORECASE)
+    return pattern, tuple(term for _phrase, term in ordered)
+
+
 def apply_corrections(text: str, dictionary: dict[str, Any] | None = None) -> str:
-    """Apply exact, case-insensitive, whole-phrase learned corrections."""
+    """Apply exact, case-insensitive, whole-phrase learned corrections.
+
+    All pairs are matched in one pass over ``text``, so one pair never
+    rewrites what another pair wrote.
+    """
     dictionary = load_dictionary() if dictionary is None else dictionary
     corrections = dictionary.get("corrections") or {}
-    for phrase, term in sorted(corrections.items(), key=lambda item: len(str(item[0])), reverse=True):
-        phrase_str = str(phrase)
-        if not phrase_str:
-            continue
-        pattern = re.compile(rf"(?<!\w){re.escape(phrase_str)}(?!\w)", re.IGNORECASE)
-        text = pattern.sub(lambda _match, replacement=str(term): replacement, text)
-    return text
+    matcher = _corrections_matcher(tuple((str(phrase), str(term)) for phrase, term in corrections.items()))
+    if matcher is None:
+        return text
+    pattern, terms = matcher
+    return pattern.sub(lambda match: terms[match.lastindex - 1], text)

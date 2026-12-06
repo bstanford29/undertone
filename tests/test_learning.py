@@ -102,7 +102,7 @@ class LearningTests(unittest.TestCase):
         with patch.object(dictionary, "add_term") as add_term:
             self.assertEqual(learning.act(suggestion["id"], "add")["status"], "added")
             self.assertEqual(learning.act(suggestion["id"], "add")["status"], "added")
-        add_term.assert_called_once_with("new")
+        add_term.assert_called_once_with("new", "old")
         self.assertEqual(learning.list_suggestions(), [])
 
     def test_auto_learn_is_disabled_without_touching_dictionary(self):
@@ -128,8 +128,8 @@ class LearningTests(unittest.TestCase):
         row_id = self._row()
         original_add_term = dictionary.add_term
 
-        def save_then_fail(term):
-            original_add_term(term)
+        def save_then_fail(*args, **kwargs):
+            original_add_term(*args, **kwargs)
             raise OSError("synthetic dictionary failure")
 
         with patch.object(dictionary, "add_term", side_effect=save_then_fail):
@@ -241,8 +241,8 @@ class LearningTests(unittest.TestCase):
         )
         original_add_term = dictionary.add_term
 
-        def save_then_fail(term):
-            original_add_term(term)
+        def save_then_fail(*args, **kwargs):
+            original_add_term(*args, **kwargs)
             raise OSError("synthetic post-write failure")
 
         with patch.object(dictionary, "add_term", side_effect=save_then_fail):
@@ -319,8 +319,8 @@ class LearningTests(unittest.TestCase):
         suggestion = learning.propose("Valora", "VELORA", row_id, "com.example.editor")
         original_add_term = dictionary.add_term
 
-        def save_then_fail(term):
-            original_add_term(term)
+        def save_then_fail(*args, **kwargs):
+            original_add_term(*args, **kwargs)
             raise OSError("synthetic suggestion post-write failure")
 
         with patch.object(dictionary, "add_term", side_effect=save_then_fail):
@@ -520,14 +520,134 @@ class LearningTests(unittest.TestCase):
     def test_remove_explicit_term_removes_all_pairs_for_that_term(self):
         row_id = self._row()
         learning.auto_learn("Prea", "Priya", row_id, "com.example.editor", enabled=True)
-        learning.auto_learn("prior", "Priya", row_id, "com.example.editor", enabled=True)
+        # Priya is known now, so a second pair for it needs an inbox approval.
+        second = learning.propose("prior", "Priya", row_id, "com.example.editor")
+        learning.act(second["id"], "add")
         learning.auto_learn("Versel", "Vercel", row_id, "com.example.editor", enabled=True)
+        before = dictionary.load_dictionary()
+        self.assertEqual(before["corrections"].get("Prea"), "Priya")
+        self.assertEqual(before["context_corrections"].get("prior"), "Priya")
         learning.remove_explicit_term("priya")
         saved = dictionary.load_dictionary()
         self.assertNotIn("Priya", saved["terms"])
         self.assertNotIn("Prea", saved["corrections"])
         self.assertNotIn("prior", saved["context_corrections"])
         self.assertEqual(saved["corrections"].get("Versel"), "Vercel")
+
+    def test_interrupted_inbox_add_recovers_the_term_and_its_pair_together(self):
+        row_id = self._row()
+        suggestion = learning.propose("tail scale", "Tailscale", row_id, "com.example.editor")
+        with patch.object(dictionary, "add_term", side_effect=OSError("synthetic pre-write failure")):
+            with self.assertRaises(OSError):
+                learning.act(suggestion["id"], "add")
+        self.assertNotIn("Tailscale", dictionary.load_dictionary()["terms"])
+
+        # The next engine start finishes the journaled write: both, in one save.
+        learning.recover_pending_dictionary_writes()
+        saved = dictionary.load_dictionary()
+        self.assertIn("Tailscale", saved["terms"])
+        self.assertEqual(saved["corrections"].get("tail scale"), "Tailscale")
+        self.assertEqual(learning.act(suggestion["id"], "add")["status"], "added")
+
+    def test_inbox_add_cancelled_by_a_removal_saves_neither_term_nor_pair(self):
+        row_id = self._row()
+        suggestion = learning.propose("tail scale", "Tailscale", row_id, "com.example.editor")
+        original = learning._write_journaled_dictionary_term
+
+        def remove_first(db, write_id, term):
+            # A removal lands after the journal row and before the dictionary write.
+            db.execute("DELETE FROM dictionary_writes WHERE id = ?", (write_id,))
+            return original(db, write_id, term)
+
+        with patch.object(learning, "_write_journaled_dictionary_term", side_effect=remove_first):
+            learning.act(suggestion["id"], "add")
+        saved = dictionary.load_dictionary()
+        self.assertNotIn("Tailscale", saved["terms"])
+        self.assertEqual(saved["corrections"], {})
+        self.assertEqual(saved["context_corrections"], {})
+
+    def test_term_and_pair_reach_the_dictionary_in_one_write(self):
+        row_id = self._row()
+        suggestion = learning.propose("tail scale", "Tailscale", row_id, "com.example.editor")
+        dictionary.load_dictionary()  # The first load writes the default file.
+        with patch.object(dictionary, "_save_dictionary", wraps=dictionary._save_dictionary) as save:
+            learning.act(suggestion["id"], "add")
+            self.assertEqual(save.call_count, 1)
+            save.reset_mock()
+            learning.auto_learn("Prea", "Priya", row_id, "com.example.editor", enabled=True)
+            self.assertEqual(save.call_count, 1)
+
+    def test_lookup_after_an_interrupted_auto_learn_restores_a_missing_pair(self):
+        row_id = self._row()
+
+        def term_only_then_fail(term, *args, **kwargs):
+            # An older engine could stop between the term write and the pair write.
+            data = dictionary.load_dictionary()
+            data["terms"].insert(0, term)
+            dictionary.save_dictionary(data)
+            raise OSError("synthetic failure between term and pair")
+
+        with patch.object(dictionary, "add_term", side_effect=term_only_then_fail):
+            with self.assertRaises(OSError):
+                learning.auto_learn(
+                    "Prea", "Priya", row_id, "com.example.editor", enabled=True,
+                    client_token="pair-recovery-token",
+                )
+        self.assertEqual(dictionary.load_dictionary()["corrections"], {})
+
+        resolved = learning.lookup("pair-recovery-token")
+        self.assertEqual(resolved["action_status"], "active")
+        self.assertEqual(dictionary.load_dictionary()["corrections"], {"Prea": "Priya"})
+        self.assertEqual(learning.undo(resolved["action_id"])["status"], "removed")
+        self.assertEqual(dictionary.load_dictionary()["corrections"], {})
+
+    def test_journal_schema_migrates_writes_without_heard_text(self):
+        with history._connect() as db:
+            db.execute(
+                "CREATE TABLE dictionary_writes (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "term TEXT NOT NULL, created_at REAL NOT NULL)"
+            )
+            db.execute("INSERT INTO dictionary_writes (term, created_at) VALUES ('OldTerm', 1.0)")
+        learning.recover_pending_dictionary_writes()
+        saved = dictionary.load_dictionary()
+        self.assertIn("OldTerm", saved["terms"])
+        self.assertEqual(saved["corrections"], {})
+
+    def test_undo_after_a_manual_add_keeps_the_term_and_takes_back_the_pair(self):
+        row_id = self._row()
+        learned = learning.auto_learn("Versel", "Vercel", row_id, "com.example.editor", enabled=True)
+        learning.add_explicit_term("Vercel")
+        self.assertEqual(dictionary.load_dictionary()["corrections"], {"Versel": "Vercel"})
+
+        self.assertEqual(learning.undo(learned["action_id"])["status"], "superseded")
+        saved = dictionary.load_dictionary()
+        self.assertIn("Vercel", saved["terms"])
+        self.assertEqual(saved["corrections"], {})
+
+    def test_undo_after_an_inbox_approval_of_the_same_pair_keeps_the_pair(self):
+        row_id = self._row()
+        learned = learning.auto_learn("Versel", "Vercel", row_id, "com.example.editor", enabled=True)
+        approved = learning.propose("Versel", "Vercel", row_id, "com.example.editor")
+        learning.act(approved["id"], "add")
+
+        self.assertEqual(learning.undo(learned["action_id"])["status"], "superseded")
+        self.assertEqual(dictionary.load_dictionary()["corrections"], {"Versel": "Vercel"})
+
+    def test_automatic_learning_never_replaces_a_pair_for_another_term(self):
+        row_id = self._row()
+        approved = learning.propose("cash", "Kash", row_id, "com.example.editor")
+        learning.act(approved["id"], "add")
+
+        learned = learning.auto_learn("cash", "Cache", row_id, "com.example.editor", enabled=True)
+        self.assertEqual(learned["status"], "learned")
+        saved = dictionary.load_dictionary()
+        self.assertIn("Cache", saved["terms"])
+        self.assertEqual(saved["context_corrections"], {"cash": "Kash"})
+
+        self.assertEqual(learning.undo(learned["action_id"])["status"], "removed")
+        saved = dictionary.load_dictionary()
+        self.assertNotIn("Cache", saved["terms"])
+        self.assertEqual(saved["context_corrections"], {"cash": "Kash"})
 
 
 if __name__ == "__main__":

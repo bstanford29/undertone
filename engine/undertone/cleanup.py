@@ -399,13 +399,11 @@ def strip_filler_sounds(text: str) -> str:
 
 
 def mentions_context_correction(text: str, dictionary: dict[str, Any] | None) -> bool:
-    """True when ``text`` contains any ``context_corrections`` heard word as a whole word."""
-    entries = (dictionary or {}).get("context_corrections") or {}
-    for phrase in entries:
-        phrase_str = str(phrase).strip()
-        if not phrase_str:
-            continue
-        if re.search(rf"(?<!\w){re.escape(phrase_str)}(?!\w)", text, re.IGNORECASE):
+    """True when ``text`` contains a heard word of a pair the cleanup prompt carries."""
+    from .dictionary import prompt_context_pairs
+
+    for phrase, _term in prompt_context_pairs(dictionary or {}):
+        if re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", text, re.IGNORECASE):
             return True
     return False
 
@@ -457,11 +455,22 @@ def _ratio_ok(output: str, raw_word_count: int) -> bool:
     return len(output.split()) >= raw_word_count * MIN_LENGTH_RATIO
 
 
+def _kept_enough(model_text: str, typed_text: str, raw_word_count: int) -> bool:
+    """The 60% guard, checked on the model's own words and on the text to type.
+
+    A dictionary rule that lengthens the text must not hide words the model
+    dropped. A rule that shortens it must not take the typed text under the guard.
+    """
+    return _ratio_ok(model_text, raw_word_count) and _ratio_ok(typed_text, raw_word_count)
+
+
 def _postprocess(value: str, dictionary: dict[str, Any]) -> str:
     from .dictionary import apply_corrections, apply_replacements
 
-    value = apply_replacements(value, dictionary)
+    # Learned pairs match the cleaned text itself. They run first so they never
+    # rewrite the output of a replacement the user wrote.
     value = apply_corrections(value, dictionary)
+    value = apply_replacements(value, dictionary)
     value = apply_term_casing(value, dictionary)
     return _remove_em_dashes(value)
 
@@ -555,8 +564,13 @@ def _fallback_after_primary(
         fallback = ""
 
     fallback_expanded = _context_expanded(fallback, context, model_word_count)
+    fallback_model_text = fallback
     fallback = _postprocess(fallback, dictionary)
-    fallback_ok = bool(fallback) and _ratio_ok(fallback, raw_word_count) and not fallback_expanded
+    fallback_ok = (
+        bool(fallback)
+        and _kept_enough(fallback_model_text, fallback, raw_word_count)
+        and not fallback_expanded
+    )
     output = fallback if fallback_ok else _raw_fallback_text(heard)
     return _result_dict(
         output,
@@ -568,15 +582,54 @@ def _fallback_after_primary(
     )
 
 
+def _multiword_phrases(dictionary: dict[str, Any]) -> list[str]:
+    """Dictionary phrases of two or more words. A cut must never divide one."""
+    source = dictionary or {}
+    phrases = (
+        *(source.get("replacements") or {}),
+        *(source.get("corrections") or {}),
+        *(source.get("terms") or []),
+    )
+    return [phrase for phrase in map(str, phrases) if len(phrase.split()) > 1]
+
+
 def _holdback_words(dictionary: dict[str, Any]) -> int:
-    replacements = (dictionary or {}).get("replacements") or {}
-    corrections = (dictionary or {}).get("corrections") or {}
-    longest = 0
-    for phrase in (*replacements, *corrections):
-        if not phrase:
-            continue
-        longest = max(longest, len(str(phrase).split()))
-    return max(0, longest - 1)
+    """Words to keep back so the longest dictionary phrase is seen whole."""
+    return max((len(phrase.split()) for phrase in _multiword_phrases(dictionary)), default=1) - 1
+
+
+def _phrase_patterns(dictionary: dict[str, Any]) -> list[re.Pattern[str]]:
+    return [
+        re.compile(rf"(?<!\w){re.escape(phrase)}(?!\w)", re.IGNORECASE)
+        for phrase in _multiword_phrases(dictionary)
+    ]
+
+
+def _divided_phrase_start(
+    text: str, cut: int, patterns: list[re.Pattern[str]], start: int = 0
+) -> int | None:
+    """Where a dictionary phrase begins if a cut at ``cut`` would divide it, else None."""
+    for pattern in patterns:
+        for match in pattern.finditer(text, start):
+            if match.start() >= cut:
+                break
+            if match.end() > cut:
+                return match.start()
+    return None
+
+
+def _phrase_safe_end(text: str, end: int, patterns: list[re.Pattern[str]], start: int = 0) -> int:
+    """Move a cut back until no dictionary phrase sits across it.
+
+    The holdback keeps the end of a phrase in view. This keeps its start from
+    being typed alone, so text typed in pieces matches text cleaned whole.
+    """
+    while end > start:
+        phrase_start = _divided_phrase_start(text, end, patterns, start)
+        if phrase_start is None:
+            break
+        end = len(text[:phrase_start].rstrip())
+    return end
 
 
 def _postprocess_span(span: str, dictionary: dict[str, Any]) -> str:
@@ -633,8 +686,20 @@ def _near_correction(words: list[str], cut: int) -> bool:
     return mentions_correction(window) or starts_correction(" ".join(words[cut : cut + CORRECTION_LEAD_WORDS]))
 
 
-def _split_run_on(words: list[str], piece_words: int) -> list[str]:
-    """Cut a run-on into near-even parts, never next to a correction."""
+def _inside_phrase(words: list[str], cut: int, patterns: list[re.Pattern[str]], reach: int) -> bool:
+    """True when a cut before ``words[cut]`` would divide a dictionary phrase."""
+    if not patterns or reach < 1:
+        return False
+    left = " ".join(words[max(0, cut - reach) : cut])
+    right = " ".join(words[cut : cut + reach])
+    return _divided_phrase_start(f"{left} {right}", len(left), patterns) is not None
+
+
+def _split_run_on(
+    words: list[str], piece_words: int, patterns: list[re.Pattern[str]] | None = None, reach: int = 0
+) -> list[str]:
+    """Cut a run-on into near-even parts, never next to a correction or inside a dictionary phrase."""
+    patterns = patterns or []
     parts = -(-len(words) // piece_words)
     size = -(-len(words) // parts)
     out: list[str] = []
@@ -642,7 +707,9 @@ def _split_run_on(words: list[str], piece_words: int) -> list[str]:
     while len(words) - start > size:
         cut = start + size
         limit = min(len(words) - 1, cut + 40)
-        while cut < limit and _near_correction(words, cut):
+        while cut < limit and (
+            _near_correction(words, cut) or _inside_phrase(words, cut, patterns, reach)
+        ):
             cut += 1
         out.append(" ".join(words[start:cut]))
         start = cut
@@ -650,19 +717,24 @@ def _split_run_on(words: list[str], piece_words: int) -> list[str]:
     return out
 
 
-def split_for_cleanup(raw: str, piece_words: int = PIECE_WORDS) -> list[str]:
+def split_for_cleanup(
+    raw: str, piece_words: int = PIECE_WORDS, dictionary: dict[str, Any] | None = None
+) -> list[str]:
     """Split a long transcript into pieces of whole sentences, in order.
 
     A sentence that opens a correction ("No wait, Wednesday.") stays in the
     piece with the sentence it corrects. A run-on longer than ``piece_words``
-    is cut at word boundaries into even parts. Joining the pieces with
-    single spaces gives back the transcript's words.
+    is cut at word boundaries into even parts, never inside a phrase from
+    ``dictionary``. Joining the pieces with single spaces gives back the
+    transcript's words.
     """
+    patterns = _phrase_patterns(dictionary or {})
+    reach = _holdback_words(dictionary or {})
     sentences: list[str] = []
     for sentence in re.split(r"(?<=[.!?])\s+", raw.strip()):
         words = sentence.split()
         if len(words) > piece_words:
-            sentences.extend(_split_run_on(words, piece_words))
+            sentences.extend(_split_run_on(words, piece_words, patterns, reach))
         elif words:
             sentences.append(" ".join(words))
     pieces: list[str] = []
@@ -763,7 +835,7 @@ def clean_result(
         return _result_dict(output, None, level, short, False, short)
 
     if raw_word_count > LONG_TRANSCRIPT_WORDS:
-        pieces = split_for_cleanup(raw)
+        pieces = split_for_cleanup(raw, dictionary=dictionary)
         if len(pieces) > 1:
             return _clean_pieces(pieces, level, dictionary, config, app, context)
 
@@ -795,8 +867,9 @@ def clean_result(
         primary = ""
 
     primary_expanded = _context_expanded(primary, context, model_word_count)
+    primary_model_text = primary
     primary = _postprocess(primary, dictionary)
-    primary_short = not _ratio_ok(primary, raw_word_count)
+    primary_short = not _kept_enough(primary_model_text, primary, raw_word_count)
     if not primary_short and not primary_expanded:
         return _result_dict(primary, primary_model, level, False, False, False)
 
@@ -819,7 +892,8 @@ def stream_clean_result(
     """Stream cleaned spans as they become guard-safe, then return a final dict.
 
     No chunk is emitted until the raw model output reaches
-    ``ceil(raw_word_count * MIN_LENGTH_RATIO)`` words, so the 60% short
+    ``ceil(raw_word_count * MIN_LENGTH_RATIO)`` words and the first chunk,
+    after dictionary rules, holds that many words too. So the 60% short
     guard cannot fire after text has been typed. Final ``clean`` is
     ``committed + postprocess(tail)``, not a second pass over the whole
     string, so typed prefixes stay aligned with the returned text.
@@ -856,6 +930,7 @@ def stream_clean_result(
         model_word_count = len(stripped.split())
     threshold = math.ceil(raw_word_count * MIN_LENGTH_RATIO)
     holdback = _holdback_words(dictionary)
+    phrase_patterns = _phrase_patterns(dictionary)
     accumulated = ""
     committed = ""
     committed_raw_len = 0
@@ -866,6 +941,7 @@ def stream_clean_result(
         if len(accumulated.split()) < threshold:
             return
         split = _committable_end(accumulated, holdback, finalized=False)
+        split = _phrase_safe_end(accumulated, split, phrase_patterns, committed_raw_len)
         if split <= committed_raw_len:
             return
         span = accumulated[committed_raw_len:split]
@@ -874,6 +950,10 @@ def stream_clean_result(
             # chat field would send the message.
             span = span.lstrip()
         processed = _postprocess_span(span, dictionary)
+        if chunks_sent == 0 and len(processed.split()) < threshold:
+            # A dictionary rule shortened the text. Type nothing until the
+            # typed text itself holds 60%, so the guard can still fire.
+            return
         if processed:
             emit({"seq": chunks_sent, "chunk": processed})
             chunks_sent += 1
@@ -891,7 +971,7 @@ def stream_clean_result(
 
     def fallback_from_primary(primary_raw: str) -> dict[str, Any]:
         primary = _postprocess(primary_raw, dictionary)
-        primary_short = not _ratio_ok(primary, raw_word_count)
+        primary_short = not _kept_enough(primary_raw, primary, raw_word_count)
         result = _fallback_after_primary(
             stripped, raw_word_count, level, dictionary, system_prompt, validated,
             primary, primary_model, fallback_model, ollama_url, keep_alive, num_ctx,
@@ -923,7 +1003,7 @@ def stream_clean_result(
         # including the strip that `_call_ollama` applies.
         whole = accumulated.strip()
         primary = _postprocess(whole, dictionary)
-        primary_short = not _ratio_ok(primary, raw_word_count)
+        primary_short = not _kept_enough(whole, primary, raw_word_count)
         primary_expanded = _context_expanded(whole, validated, model_word_count)
         if not primary_short and not primary_expanded:
             result = _result_dict(primary, primary_model, level, False, False, False)
