@@ -5,8 +5,9 @@ model, prints each count beside the saved baseline for the same level and
 model, and exits 1 when a count dropped. Counts only; the cases are synthetic.
 
 One borderline case can flip between runs of the same model and code, so a
-line scored by the model may sit one case under its baseline. --save never
-lowers a line.
+line a model scored may sit one case under its baseline. A line the engine's
+code scores alone may not. --save never lowers a line. When the cases behind a
+line change, the run stops until --save --new-cases accepts the new set.
 
     PYTHONPATH=engine .venv/bin/python bench/scorecard.py           # compare with the baseline
     PYTHONPATH=engine .venv/bin/python bench/scorecard.py --save    # accept this run as the new baseline
@@ -36,35 +37,40 @@ WORD_FIX_CHECKS = {
 }
 
 
+BRAIN_DUMP = "Brain-dump tidy cases"
+# Measured on one model and one commit: 17 of 19 in one session, 16 of 19 in the next.
+WOBBLE = 1
+
+
 def collect(word_fixes: dict[str, Any], disfluency: dict[str, Any]) -> dict[str, list[int]]:
     """Passed and total for every scoreboard line."""
     overall = word_fixes["summary"]["all"]
     metrics = {label: list(overall[check]) for label, check in WORD_FIX_CHECKS.items() if check in overall}
     rows = disfluency["rows"]
-    metrics["Brain-dump tidy cases"] = [sum(bool(row["pass"]) for row in rows), len(rows)]
+    metrics[BRAIN_DUMP] = [sum(bool(row["pass"]) for row in rows), len(rows)]
     return metrics
 
 
-# Measured on one model and one commit: 17 of 19 in one session, 16 of 19 in the next.
-WOBBLE = 1
-# Scored by the engine's code alone, so it repeats exactly.
-NO_MODEL = {"Word fix is noticed"}
+def model_lines(word_fixes: dict[str, Any]) -> set[str]:
+    """Lines where a model wrote at least one answer. Only these may wobble."""
+    scored = set(word_fixes["model_checks"])
+    return {label for label, check in WORD_FIX_CHECKS.items() if check in scored} | {BRAIN_DUMP}
 
 
-def _allowed(label: str) -> int:
-    return 0 if label in NO_MODEL else WOBBLE
-
-
-def drops(now: dict[str, list[int]], baseline: dict[str, list[int]]) -> list[str]:
-    """Lines that fell under the baseline by more than run-to-run wobble explains.
-
-    A changed case count is not a drop.
-    """
+def drops(now: dict[str, list[int]], baseline: dict[str, list[int]], wobbly: set[str]) -> list[str]:
+    """Lines that fell under the baseline: by any amount, or by more than one case on a `wobbly` line."""
     return [
         label
         for label, (passed, total) in now.items()
-        if label in baseline and baseline[label][1] == total and passed < baseline[label][0] - _allowed(label)
+        if label in baseline
+        and baseline[label][1] == total
+        and passed < baseline[label][0] - (WOBBLE if label in wobbly else 0)
     ]
+
+
+def changed_cases(now: dict[str, list[int]], baseline: dict[str, list[int]]) -> list[str]:
+    """Baseline lines that are gone or now count a different number of cases, so cannot be compared."""
+    return [label for label, (_, total) in baseline.items() if label not in now or now[label][1] != total]
 
 
 def raised(now: dict[str, list[int]], baseline: dict[str, list[int]]) -> dict[str, list[int]]:
@@ -100,12 +106,18 @@ def main() -> None:
     parser.add_argument("--model", default=None, help="override the cleanup model for this level")
     parser.add_argument("--baseline", type=Path, default=BASELINE)
     parser.add_argument("--save", action="store_true", help="accept this run as the new baseline")
+    parser.add_argument("--new-cases", action="store_true", help="with --save: accept lines whose cases changed")
     args = parser.parse_args()
 
     extra = ["--level", args.level, *(["--model", args.model] if args.model else [])]
     # Word fixes run first: that eval stops when the cleanup model cannot answer.
     word_fixes = _run("eval_word_fixes.py", extra)
     disfluency = _run("eval_disfluency.py", extra)
+    failed_calls = word_fixes["model_failures"] + disfluency["model_failures"]
+    if failed_calls:
+        sys.exit(f"The cleanup model failed {failed_calls} calls, so there is no score.")
+    # The word-fix cases are clean sentences, so a guard fire there is a broken
+    # run. Brain dumps can fire the guard in a healthy run.
     if word_fixes["guard_fires"]:
         sys.exit(f"Cleanup gave up on {word_fixes['guard_fires']} replays and typed raw text, so there is no score.")
 
@@ -123,7 +135,11 @@ def main() -> None:
         change = f"{passed - before[0]:+d}" if same_cases else ""
         print(f"{label:30s}{was:>10s}{f'{passed}/{total}':>10s}{change:>8s}")
 
-    dropped = drops(now, baseline)
+    changed = changed_cases(now, baseline)
+    if changed and not (args.save and args.new_cases):
+        sys.exit("\nThe cases changed, so these lines cannot be compared: " + ", ".join(changed)
+                 + "\nThe baseline is unchanged. If the new cases are intended, run again with --save --new-cases.")
+    dropped = drops(now, baseline, model_lines(word_fixes))
     lower = [label for label, (passed, total) in now.items()
              if label in baseline and baseline[label][1] == total and passed < baseline[label][0]]
     if dropped:

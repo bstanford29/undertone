@@ -20,7 +20,8 @@ may print.
 With --history the cases are your own past fixes, read from the history
 database without changing it: each dictation you corrected is cleaned again
 with your current dictionary. That text is private, so this mode prints ids and
-counts only.
+counts only, refuses a model that Ollama runs on another machine, and writes
+--json only to a new file.
 
     PYTHONPATH=engine .venv/bin/python bench/eval_word_fixes.py --history ~/.undertone/history.sqlite
 """
@@ -29,6 +30,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import urllib.request
 import sqlite3
 import sys
 import tempfile
@@ -46,6 +48,7 @@ ENGINE_DIR = Path(__file__).resolve().parents[1] / "engine"
 if str(ENGINE_DIR) not in sys.path:
     sys.path.insert(0, str(ENGINE_DIR))
 
+from undertone import cleanup
 from undertone import config as settings
 from undertone import dictionary, history, learning
 from undertone.cleanup import DEFAULT_OLLAMA_URL, _call_ollama, clean_result
@@ -71,11 +74,17 @@ def fix_applied(output: str, produced: str, fix: str) -> bool:
     return has_phrase(output, fix, exact_case=True) and not has_phrase(output, produced, exact_case=case_only)
 
 
-def left_alone(output: str, keep: list[str], fix: str) -> bool:
-    """An unrelated dictation keeps its own words and does not gain the learned word."""
-    return all(has_phrase(output, phrase, exact_case=False) for phrase in keep) and not has_phrase(
-        output, fix, exact_case=False
-    )
+def _words(text: str) -> list[str]:
+    return re.sub(r"[^\w]+", " ", text.casefold()).split()
+
+
+def left_alone(output: str, raw: str) -> bool:
+    """An unrelated dictation comes out with exactly the words that went in.
+
+    Case, punctuation and spacing may change. The cases are clean sentences,
+    so any other difference is a word that learning or cleanup changed.
+    """
+    return _words(output) == _words(raw)
 
 
 @contextmanager
@@ -100,11 +109,15 @@ def learn(produced: str, fix: str) -> tuple[bool, str]:
     """
     row_id = history.record(produced, produced, 0, 0, 0, 0, "type", 1.0, app_bundle_id=APP)
     try:
-        learning.auto_learn(produced, fix, row_id, APP, enabled=True)
-        return True, ""
+        status = learning.auto_learn(produced, fix, row_id, APP, enabled=True).get("status")
+        refusal = "" if status == "learned" else f"learning answered {status}"
     except ValueError as exc:
+        refusal = str(exc)
+    if not refusal and fix not in dictionary.load_dictionary()["terms"]:
+        refusal = "the fixed word did not reach the dictionary"
+    if refusal:
         learning.add_explicit_term(fix)
-        return False, str(exc)
+    return not refusal, refusal
 
 
 def require_model(model: str, config: dict[str, Any]) -> None:
@@ -120,34 +133,97 @@ def require_model(model: str, config: dict[str, Any]) -> None:
         sys.exit(f"Cleanup model {model} did not answer, so nothing was scored.\n{type(exc).__name__}: {detail}")
 
 
-def replay(raw: str, level: str, config: dict[str, Any], data: dict[str, Any]) -> str:
-    """Clean one raw transcript the way the engine does after Parakeet."""
+def require_local_model(model: str, config: dict[str, Any]) -> None:
+    """Stop before any private text is sent unless Ollama runs this model on this Mac.
+
+    A local Ollama can forward a model to another machine. It reports that as
+    remote_host or remote_model on /api/show.
+    """
+    chat = cleanup._local_ollama_endpoint(config.get("ollama_url", DEFAULT_OLLAMA_URL))
+    request = urllib.request.Request(
+        chat.removesuffix("/api/chat") + "/api/show",
+        json.dumps({"model": model}).encode("utf-8"),
+        {"Content-Type": "application/json"},
+    )
+    try:
+        with cleanup._ollama_opener().open(request, timeout=30) as response:
+            shown = json.load(response)
+    except Exception as exc:
+        sys.exit(f"Could not confirm that {model} runs on this Mac ({type(exc).__name__}), so no past dictation was sent.")
+    if not isinstance(shown, dict) or shown.get("remote_host") or shown.get("remote_model"):
+        sys.exit(f"Ollama runs {model} on another machine, so no past dictation was sent. Pick a local model.")
+
+
+def count_model_failures() -> list[int]:
+    """Count cleanup's failed model calls for the rest of this process.
+
+    Cleanup types the raw text when its model call fails, and raw text can
+    still pass a case. A run with one failure has no score.
+    """
+    failures: list[int] = []
+    real = cleanup._call_ollama
+
+    def call(*args: Any, **kwargs: Any) -> str:
+        try:
+            return real(*args, **kwargs)
+        except Exception:
+            failures.append(1)
+            raise
+
+    cleanup._call_ollama = call
+    return failures
+
+
+def replay(raw: str, level: str, config: dict[str, Any], data: dict[str, Any]) -> tuple[str, bool]:
+    """Clean one raw transcript the way the engine does after Parakeet.
+
+    Returns the text and whether a model wrote it. The short path and the
+    `none` and `light` levels use no model, so they repeat exactly.
+    """
     heard = restore_sound_alikes(raw, dictionary.vocab_prompt(data))
     result = clean_result(heard, level, data, config)
     if result["guard_fired"]:
         GUARD_FIRES.append(1)
-    return result["clean_text"]
+    return result["clean_text"], result["model"] not in (None, "light")
 
 
 def run_case(case: dict[str, Any], level: str, config: dict[str, Any]) -> dict[str, Any]:
     produced, fix = case["produced"], case["fix"]
     with isolated_store():
         nothing_learned = dictionary.load_dictionary()
-        before = [replay(raw, level, config, nothing_learned) for raw in case["again"]]
+        before = [replay(raw, level, config, nothing_learned)[0] for raw in case["again"]]
         noticed, refusal = learn(produced, fix)
         learned = dictionary.load_dictionary()
         after = [replay(raw, level, config, learned) for raw in case["again"]]
         unrelated = case.get("unrelated")
         unrelated_output = replay(unrelated["raw"], level, config, learned) if unrelated else None
     row: dict[str, Any] = {"id": case["id"], "kind": case["kind"], "noticed": noticed, "refusal": refusal}
+    # Which of this case's replays a model wrote: "long", "short", "unrelated".
+    row["used_model"] = [length for index, length in enumerate(LENGTHS) if after[index][1]]
     for index, length in enumerate(LENGTHS):
         row[f"before_{length}"] = fix_applied(before[index], produced, fix)
-        row[f"sticks_{length}"] = fix_applied(after[index], produced, fix)
-        row[f"output_{length}"] = after[index]
-    if unrelated:
-        row["no_harm"] = left_alone(unrelated_output, unrelated["keep"], fix)
-        row["output_unrelated"] = unrelated_output
+        row[f"sticks_{length}"] = fix_applied(after[index][0], produced, fix)
+        row[f"output_{length}"] = after[index][0]
+    if unrelated_output:
+        row["no_harm"] = left_alone(unrelated_output[0], unrelated["raw"])
+        row["output_unrelated"] = unrelated_output[0]
+        if unrelated_output[1]:
+            row["used_model"].append("unrelated")
     return row
+
+
+# Which replay each check reads. `noticed` reads none: the engine's code decides it.
+CHECK_REPLAY = {
+    "sticks_long": "long", "whole_loop_long": "long",
+    "sticks_short": "short", "whole_loop_short": "short",
+    "no_harm": "unrelated",
+}
+
+
+def model_checks(rows: list[dict[str, Any]]) -> list[str]:
+    """Checks where a model wrote at least one replay, so one case can differ between runs."""
+    used = {replay for row in rows for replay in row.get("used_model", [])}
+    return sorted(check for check, replay in CHECK_REPLAY.items() if replay in used)
 
 
 def history_cases(path: Path) -> list[dict[str, Any]]:
@@ -180,7 +256,7 @@ def run_history(cases: list[dict[str, Any]], level: str, config: dict[str, Any],
         {
             "id": case["id"],
             "kind": case["kind"],
-            "sticks": fix_applied(replay(case["raw"], level, config, data), case["produced"], case["fix"]),
+            "sticks": fix_applied(replay(case["raw"], level, config, data)[0], case["produced"], case["fix"]),
         }
         for case in cases
     ]
@@ -211,6 +287,18 @@ def print_summary(summary: dict[str, dict[str, list[int]]], checks: list[str]) -
         print(f"{kind:10s}" + "".join(cells))
 
 
+def read_dictionary(path: Path) -> dict[str, Any]:
+    """Load a dictionary file for history mode without echoing any of it on failure."""
+    try:
+        loaded = yaml.safe_load(path.read_text()) or {}
+        if not isinstance(loaded, dict):
+            raise ValueError("not a mapping")
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        # A YAML error message quotes the file, which holds private terms.
+        sys.exit(f"Could not read the dictionary at {path} ({type(exc).__name__}). Nothing was scored.")
+    return {"terms": list(loaded.get("terms") or []), "replacements": dict(loaded.get("replacements") or {})}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--level", choices=["none", "light", "medium", "high"], default="medium")
@@ -220,6 +308,8 @@ def main() -> None:
     parser.add_argument("--json", default=None, help="write per-case results here")
     parser.add_argument("--quiet", action="store_true", help="print failures only")
     args = parser.parse_args()
+    if args.history and args.json and Path(args.json).exists():
+        sys.exit(f"{args.json} already exists. A history report is only written to a new file.")
 
     config = dict(settings.DEFAULTS)
     if args.model:
@@ -227,10 +317,12 @@ def main() -> None:
     model = config["cleanup_high_model"] if args.level == "high" else config["cleanup_model"]
     if args.level in ("medium", "high"):
         require_model(model, config)
+    failures = count_model_failures()
 
     if args.history:
-        loaded = yaml.safe_load(args.dictionary.read_text()) or {}
-        data = {"terms": list(loaded.get("terms") or []), "replacements": dict(loaded.get("replacements") or {})}
+        if args.level in ("medium", "high"):
+            require_local_model(model, config)
+        data = read_dictionary(args.dictionary)
         rows = run_history(history_cases(args.history), args.level, config, data)
         for row in rows:
             if not args.quiet or not row["sticks"]:
@@ -255,11 +347,18 @@ def main() -> None:
         checks = ["noticed", "before_long", "sticks_long", "before_short", "sticks_short", "whole_loop_long", "whole_loop_short", "no_harm"]
 
     summary = summarize(rows)
-    print(f"\nlevel={args.level} model={model} cases={len(rows)} guard fires={len(GUARD_FIRES)}")
+    print(f"\nlevel={args.level} model={model} cases={len(rows)} guard fires={len(GUARD_FIRES)} failed model calls={len(failures)}")
     if rows:
         print_summary(summary, checks)
     if args.json:
-        Path(args.json).write_text(json.dumps({"model": model, "level": args.level, "guard_fires": len(GUARD_FIRES), "summary": summary, "rows": rows}, indent=1))
+        report = {
+            "model": model, "level": args.level, "guard_fires": len(GUARD_FIRES),
+            "model_failures": len(failures), "model_checks": model_checks(rows),
+            "summary": summary, "rows": rows,
+        }
+        # History reports never replace a file: "x" fails if one appeared since the check above.
+        with open(args.json, "x" if args.history else "w") as file:
+            file.write(json.dumps(report, indent=1))
 
 
 if __name__ == "__main__":

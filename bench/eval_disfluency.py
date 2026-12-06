@@ -28,6 +28,8 @@ from undertone import config as settings
 from undertone.cleanup import clean_result
 from undertone.dictionary import DEFAULT_REPLACEMENTS, DEFAULT_TERMS
 
+from eval_word_fixes import count_model_failures
+
 CASES = Path(__file__).with_name("disfluency_cases.json")
 
 
@@ -64,6 +66,7 @@ def main() -> None:
     dictionary = {"terms": list(DEFAULT_TERMS), "replacements": dict(DEFAULT_REPLACEMENTS)}
     cases = json.loads(CASES.read_text())["cases"]
 
+    failures = count_model_failures()
     clean_result("Warm the cleanup model with this short sentence please.", args.level, dictionary, config)
     by_kind: dict[str, list[bool]] = defaultdict(list)
     rows = []
@@ -92,7 +95,7 @@ def main() -> None:
     print(f"  total        {passed}/{len(rows)}  mean similarity {statistics.mean(r['similarity'] for r in rows):.3f}"
           f"  median time {statistics.median(timings):.2f} s  guard fires {sum(r['guard_fired'] for r in rows)}")
     if args.json:
-        Path(args.json).write_text(json.dumps({"model": model, "tidy": args.tidy, "level": args.level, "rows": rows}, indent=1))
+        Path(args.json).write_text(json.dumps({"model": model, "tidy": args.tidy, "level": args.level, "model_failures": len(failures), "rows": rows}, indent=1))
 
 
 if __name__ == "__main__":
