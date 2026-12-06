@@ -6,8 +6,9 @@ model, and exits 1 when a count dropped. Counts only; the cases are synthetic.
 
 One borderline case can flip between runs of the same model and code, so a
 line a model scored may sit one case under its baseline. A line the engine's
-code scores alone may not. --save never lowers a line. When the cases behind a
-line change, the run stops until --save --new-cases accepts the new set.
+code scores alone may not. --save never lowers a line. Each line is saved
+with the number of its cases and a hash of them. When either differs, the run
+stops until --save --new-cases accepts the new set.
 
     PYTHONPATH=engine .venv/bin/python bench/scorecard.py           # compare with the baseline
     PYTHONPATH=engine .venv/bin/python bench/scorecard.py --save    # accept this run as the new baseline
@@ -42,13 +43,24 @@ BRAIN_DUMP = "Brain-dump tidy cases"
 WOBBLE = 1
 
 
-def collect(word_fixes: dict[str, Any], disfluency: dict[str, Any]) -> dict[str, list[int]]:
-    """Passed and total for every scoreboard line."""
+# One scoreboard line: passed, total, and the hash of the cases it counted.
+Line = list[Any]
+
+
+def collect(word_fixes: dict[str, Any], disfluency: dict[str, Any]) -> dict[str, Line]:
+    """Passed, total and case hash for every scoreboard line."""
     overall = word_fixes["summary"]["all"]
-    metrics = {label: list(overall[check]) for label, check in WORD_FIX_CHECKS.items() if check in overall}
+    metrics = {
+        label: [*overall[check], word_fixes["cases"]] for label, check in WORD_FIX_CHECKS.items() if check in overall
+    }
     rows = disfluency["rows"]
-    metrics[BRAIN_DUMP] = [sum(bool(row["pass"]) for row in rows), len(rows)]
+    metrics[BRAIN_DUMP] = [sum(bool(row["pass"]) for row in rows), len(rows), disfluency["cases"]]
     return metrics
+
+
+def same_cases(line: Line, other: Line) -> bool:
+    """Both lines counted the same cases: the same number of them, with the same hash."""
+    return line[1:] == other[1:]
 
 
 def model_lines(word_fixes: dict[str, Any]) -> set[str]:
@@ -57,29 +69,29 @@ def model_lines(word_fixes: dict[str, Any]) -> set[str]:
     return {label for label, check in WORD_FIX_CHECKS.items() if check in scored} | {BRAIN_DUMP}
 
 
-def drops(now: dict[str, list[int]], baseline: dict[str, list[int]], wobbly: set[str]) -> list[str]:
+def drops(now: dict[str, Line], baseline: dict[str, Line], wobbly: set[str]) -> list[str]:
     """Lines that fell under the baseline: by any amount, or by more than one case on a `wobbly` line."""
     return [
         label
-        for label, (passed, total) in now.items()
+        for label, line in now.items()
         if label in baseline
-        and baseline[label][1] == total
-        and passed < baseline[label][0] - (WOBBLE if label in wobbly else 0)
+        and same_cases(line, baseline[label])
+        and line[0] < baseline[label][0] - (WOBBLE if label in wobbly else 0)
     ]
 
 
-def changed_cases(now: dict[str, list[int]], baseline: dict[str, list[int]]) -> list[str]:
-    """Baseline lines that are gone or now count a different number of cases, so cannot be compared."""
-    return [label for label, (_, total) in baseline.items() if label not in now or now[label][1] != total]
+def changed_cases(now: dict[str, Line], baseline: dict[str, Line]) -> list[str]:
+    """Baseline lines that are gone or now count other cases, so cannot be compared."""
+    return [label for label, line in baseline.items() if label not in now or not same_cases(now[label], line)]
 
 
-def raised(now: dict[str, list[int]], baseline: dict[str, list[int]]) -> dict[str, list[int]]:
+def raised(now: dict[str, Line], baseline: dict[str, Line]) -> dict[str, Line]:
     """The baseline to save: this run, but no line lower than it was on the same cases."""
     return {
-        label: [max(passed, baseline[label][0]), total]
-        if label in baseline and baseline[label][1] == total
-        else [passed, total]
-        for label, (passed, total) in now.items()
+        label: [max(line[0], baseline[label][0]), *line[1:]]
+        if label in baseline and same_cases(line, baseline[label])
+        else list(line)
+        for label, line in now.items()
     }
 
 
@@ -128,20 +140,19 @@ def main() -> None:
 
     print(f"level={args.level} model={word_fixes['model']} commit={_commit()}\n")
     print(f"{'':30s}{'baseline':>10s}{'now':>10s}{'change':>8s}")
-    for label, (passed, total) in now.items():
+    for label, line in now.items():
         before = baseline.get(label)
-        same_cases = before is not None and before[1] == total
         was = f"{before[0]}/{before[1]}" if before else "-"
-        change = f"{passed - before[0]:+d}" if same_cases else ""
-        print(f"{label:30s}{was:>10s}{f'{passed}/{total}':>10s}{change:>8s}")
+        change = f"{line[0] - before[0]:+d}" if before and same_cases(line, before) else ""
+        print(f"{label:30s}{was:>10s}{f'{line[0]}/{line[1]}':>10s}{change:>8s}")
 
     changed = changed_cases(now, baseline)
     if changed and not (args.save and args.new_cases):
         sys.exit("\nThe cases changed, so these lines cannot be compared: " + ", ".join(changed)
                  + "\nThe baseline is unchanged. If the new cases are intended, run again with --save --new-cases.")
     dropped = drops(now, baseline, model_lines(word_fixes))
-    lower = [label for label, (passed, total) in now.items()
-             if label in baseline and baseline[label][1] == total and passed < baseline[label][0]]
+    lower = [label for label, line in now.items()
+             if label in baseline and same_cases(line, baseline[label]) and line[0] < baseline[label][0]]
     if dropped:
         sys.exit("\nDropped below the baseline: " + ", ".join(dropped))
     if lower:
@@ -149,7 +160,8 @@ def main() -> None:
     if args.save:
         saved[key] = {"saved": dt.date.today().isoformat(), "commit": _commit(), "metrics": raised(now, baseline)}
         args.baseline.write_text(json.dumps(saved, indent=1, sort_keys=True) + "\n")
-        print(f"\nSaved as the baseline for {key}. No line was lowered.")
+        restarted = f"Lines with new cases start from this run: {', '.join(changed)}." if changed else "No line was lowered."
+        print(f"\nSaved as the baseline for {key}. {restarted}")
     elif not baseline:
         print(f"\nNo baseline for {key} yet. Run again with --save to set one.")
     elif not lower:

@@ -28,6 +28,7 @@ counts only, refuses a model that Ollama runs on another machine, and writes
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import urllib.request
@@ -72,6 +73,11 @@ def fix_applied(output: str, produced: str, fix: str) -> bool:
     """The fixed word is there, spelled as the user spelled it, and the old one is gone."""
     case_only = produced.casefold() == fix.casefold()
     return has_phrase(output, fix, exact_case=True) and not has_phrase(output, produced, exact_case=case_only)
+
+
+def fingerprint(cases: list[dict[str, Any]]) -> str:
+    """A short hash of a case list. A score is only compared with a score on the same cases."""
+    return hashlib.sha256(json.dumps(cases, sort_keys=True).encode("utf-8")).hexdigest()[:12]
 
 
 def _words(text: str) -> list[str]:
@@ -291,12 +297,10 @@ def read_dictionary(path: Path) -> dict[str, Any]:
     """Load a dictionary file for history mode without echoing any of it on failure."""
     try:
         loaded = yaml.safe_load(path.read_text()) or {}
-        if not isinstance(loaded, dict):
-            raise ValueError("not a mapping")
-    except (OSError, ValueError, yaml.YAMLError) as exc:
-        # A YAML error message quotes the file, which holds private terms.
+        return {"terms": list(loaded.get("terms") or []), "replacements": dict(loaded.get("replacements") or {})}
+    except Exception as exc:
+        # The message of any parsing or conversion error can quote the file, which holds private terms.
         sys.exit(f"Could not read the dictionary at {path} ({type(exc).__name__}). Nothing was scored.")
-    return {"terms": list(loaded.get("terms") or []), "replacements": dict(loaded.get("replacements") or {})}
 
 
 def main() -> None:
@@ -320,10 +324,17 @@ def main() -> None:
     failures = count_model_failures()
 
     if args.history:
-        if args.level in ("medium", "high"):
-            require_local_model(model, config)
-        data = read_dictionary(args.dictionary)
-        rows = run_history(history_cases(args.history), args.level, config, data)
+        try:
+            if args.level in ("medium", "high"):
+                # Cleanup retries on the fallback model, so both must run on this Mac.
+                for name in dict.fromkeys(cleanup._model_pair(args.level, config)):
+                    if name:
+                        require_local_model(name, config)
+            data = read_dictionary(args.dictionary)
+            rows = run_history(history_cases(args.history), args.level, config, data)
+        except Exception as exc:
+            # An error message or a traceback can quote a past dictation or a dictionary term.
+            sys.exit(f"The history replay stopped ({type(exc).__name__}). Nothing from the history was printed.")
         for row in rows:
             if not args.quiet or not row["sticks"]:
                 print(f"{'PASS' if row['sticks'] else 'FAIL'} {row['id']}")
@@ -356,6 +367,8 @@ def main() -> None:
             "model_failures": len(failures), "model_checks": model_checks(rows),
             "summary": summary, "rows": rows,
         }
+        if not args.history:
+            report["cases"] = fingerprint(cases)
         # History reports never replace a file: "x" fails if one appeared since the check above.
         with open(args.json, "x" if args.history else "w") as file:
             file.write(json.dumps(report, indent=1))

@@ -20,15 +20,18 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
-ENGINE_DIR = Path(__file__).resolve().parents[1] / "engine"
-if str(ENGINE_DIR) not in sys.path:
-    sys.path.insert(0, str(ENGINE_DIR))
+BENCH_DIR = Path(__file__).resolve().parent
+ENGINE_DIR = BENCH_DIR.parent / "engine"
+# The bench folder too, so the sibling import works for `python -m bench.eval_disfluency`.
+for folder in (ENGINE_DIR, BENCH_DIR):
+    if str(folder) not in sys.path:
+        sys.path.insert(0, str(folder))
 
 from undertone import config as settings
 from undertone.cleanup import clean_result
 from undertone.dictionary import DEFAULT_REPLACEMENTS, DEFAULT_TERMS
 
-from eval_word_fixes import count_model_failures
+from eval_word_fixes import count_model_failures, fingerprint
 
 CASES = Path(__file__).with_name("disfluency_cases.json")
 
@@ -95,7 +98,7 @@ def main() -> None:
     print(f"  total        {passed}/{len(rows)}  mean similarity {statistics.mean(r['similarity'] for r in rows):.3f}"
           f"  median time {statistics.median(timings):.2f} s  guard fires {sum(r['guard_fired'] for r in rows)}")
     if args.json:
-        Path(args.json).write_text(json.dumps({"model": model, "tidy": args.tidy, "level": args.level, "model_failures": len(failures), "rows": rows}, indent=1))
+        Path(args.json).write_text(json.dumps({"model": model, "tidy": args.tidy, "level": args.level, "model_failures": len(failures), "cases": fingerprint(cases), "rows": rows}, indent=1))
 
 
 if __name__ == "__main__":

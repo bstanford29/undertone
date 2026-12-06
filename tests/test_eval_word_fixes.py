@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench"))
 import eval_word_fixes
 import scorecard
 from undertone import cleanup, dictionary, history, learning
+from undertone import config as settings
 
 
 def fixing_model(heard, level, data, config):
@@ -137,6 +138,23 @@ class WordFixEvalTests(unittest.TestCase):
                     eval_word_fixes.require_local_model("fixture", {})
             self.assertIn("no past dictation was sent", str(stopped.exception))
 
+    def test_history_mode_checks_every_model_cleanup_can_call(self):
+        checked = []
+        with eval_word_fixes.isolated_store() as root:
+            history.record("Send it to Prea today please.", "Send it to Prea today please.",
+                           0, 0, 0, 0, "type", 1.0, app_bundle_id=eval_word_fixes.APP)
+            dictionary.load_dictionary()
+            argv = ["eval", "--level", "high", "--history", str(root / "history.sqlite"),
+                    "--dictionary", str(root / "dictionary.yaml")]
+            with patch.object(sys, "argv", argv), patch.object(eval_word_fixes, "require_model"), \
+                    patch.object(eval_word_fixes, "require_local_model",
+                                 side_effect=lambda model, config: checked.append(model)), \
+                    patch.object(cleanup, "_call_ollama", cleanup._call_ollama), redirect_stdout(io.StringIO()):
+                eval_word_fixes.main()
+        primary, fallback = cleanup._model_pair("high", dict(settings.DEFAULTS))
+        self.assertTrue(fallback)
+        self.assertEqual(checked, [primary, fallback])
+
     def test_history_mode_never_writes_over_a_file_or_prints_a_broken_dictionary(self):
         with eval_word_fixes.isolated_store() as root:
             row = history.record("Send it to Prea today please.", "Send it to Prea today please.",
@@ -152,9 +170,20 @@ class WordFixEvalTests(unittest.TestCase):
             self.assertEqual(database.read_bytes(), before)
 
             broken = root / "broken.yaml"
-            broken.write_text("terms: [PrivateMarker\n  replacements: {")
-            with self.assertRaises(SystemExit) as stopped:
-                eval_word_fixes.read_dictionary(broken)
+            # Unclosed YAML, a tag whose error names the value, and a list where a mapping belongs.
+            for text in ("terms: [PrivateMarker\n  replacements: {", "terms: !!bool PrivateMarker\n",
+                         "- PrivateMarker\n"):
+                broken.write_text(text)
+                with self.assertRaises(SystemExit) as stopped:
+                    eval_word_fixes.read_dictionary(broken)
+                self.assertNotIn("privatemarker", str(stopped.exception).casefold())
+
+            argv = ["eval", "--level", "light", "--history", str(database),
+                    "--dictionary", str(root / "dictionary.yaml")]
+            with patch.object(cleanup, "_call_ollama", cleanup._call_ollama), patch.object(sys, "argv", argv), \
+                    patch.object(eval_word_fixes, "run_history", side_effect=KeyError("PrivateMarker")):
+                with self.assertRaises(SystemExit) as stopped:
+                    eval_word_fixes.main()
             self.assertNotIn("PrivateMarker", str(stopped.exception))
 
             report = root / "report.json"
@@ -182,24 +211,36 @@ class ScorecardTests(unittest.TestCase):
         )
 
     def test_a_line_whose_cases_changed_or_vanished_cannot_be_compared(self):
-        baseline = {"same": [7, 7], "fewer": [7, 7], "gone": [3, 4]}
-        now = {"same": [7, 7], "fewer": [1, 6], "new": [1, 1]}
-        self.assertEqual(scorecard.changed_cases(now, baseline), ["fewer", "gone"])
+        baseline = {"same": [7, 7, "a1"], "fewer": [7, 7, "a1"], "swapped": [7, 7, "a1"], "unhashed": [7, 7],
+                    "gone": [3, 4, "a1"]}
+        now = {"same": [7, 7, "a1"], "fewer": [1, 6, "a1"], "swapped": [7, 7, "b2"], "unhashed": [7, 7, "a1"],
+               "new": [1, 1, "a1"]}
+        self.assertEqual(scorecard.changed_cases(now, baseline), ["fewer", "swapped", "unhashed", "gone"])
+        # A swapped case is neither a drop nor a raise: its line starts again from this run.
+        self.assertEqual(scorecard.drops({"swapped": [0, 7, "b2"]}, baseline, set()), [])
+        self.assertEqual(scorecard.raised({"swapped": [0, 7, "b2"]}, baseline), {"swapped": [0, 7, "b2"]})
+
+    def test_the_case_hash_follows_the_cases(self):
+        cases = [{"id": "one", "produced": "Prea", "fix": "Priya"}, {"id": "two", "produced": "Versel", "fix": "Vercel"}]
+        swapped = [cases[0], {"id": "two", "produced": "Github", "fix": "GitHub"}]
+        self.assertEqual(eval_word_fixes.fingerprint(cases), eval_word_fixes.fingerprint(json.loads(json.dumps(cases))))
+        self.assertNotEqual(eval_word_fixes.fingerprint(cases), eval_word_fixes.fingerprint(swapped))
 
     def test_saving_never_lowers_a_line(self):
-        baseline = {"a": [5, 10], "b": [5, 10], "c": [5, 10]}
-        now = {"a": [4, 10], "b": [6, 10], "c": [3, 12], "d": [0, 4]}
+        baseline = {"a": [5, 10, "a1"], "b": [5, 10, "a1"], "c": [5, 10, "a1"]}
+        now = {"a": [4, 10, "a1"], "b": [6, 10, "a1"], "c": [3, 12, "a1"], "d": [0, 4, "a1"]}
         self.assertEqual(
             scorecard.raised(now, baseline),
-            {"a": [5, 10], "b": [6, 10], "c": [3, 12], "d": [0, 4]},
+            {"a": [5, 10, "a1"], "b": [6, 10, "a1"], "c": [3, 12, "a1"], "d": [0, 4, "a1"]},
         )
 
     def test_collect_reads_both_eval_results(self):
-        word_fixes = {"summary": {"all": {"noticed": [10, 19], "no_harm": [7, 7]}}}
-        disfluency = {"rows": [{"pass": True}, {"pass": False}]}
+        word_fixes = {"summary": {"all": {"noticed": [10, 19], "no_harm": [7, 7]}}, "cases": "a1"}
+        disfluency = {"rows": [{"pass": True}, {"pass": False}], "cases": "b2"}
         self.assertEqual(
             scorecard.collect(word_fixes, disfluency),
-            {"Word fix is noticed": [10, 19], "Unrelated text left alone": [7, 7], "Brain-dump tidy cases": [1, 2]},
+            {"Word fix is noticed": [10, 19, "a1"], "Unrelated text left alone": [7, 7, "a1"],
+             "Brain-dump tidy cases": [1, 2, "b2"]},
         )
 
 
