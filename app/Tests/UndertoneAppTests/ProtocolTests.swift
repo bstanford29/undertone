@@ -1419,4 +1419,43 @@ final class ProtocolTests: XCTestCase {
         )
     }
 
+    func testEngineResponseDecodesCorrectionsAndLegacyDictionary() throws {
+        let data = #"{"id":10,"terms":["Priya","Kash"],"replacements":{"btw":"by the way"},"corrections":{"Prea":"Priya","tail scale":"Tailscale"},"context_corrections":{"Cash":"Kash"}}"#.data(using: .utf8)!
+        let response = try JSONDecoder().decode(EngineResponse.self, from: data)
+        XCTAssertEqual(response.terms, ["Priya", "Kash"])
+        XCTAssertEqual(response.corrections, ["Prea": "Priya", "tail scale": "Tailscale"])
+        XCTAssertEqual(response.contextCorrections, ["Cash": "Kash"])
+
+        let legacy = #"{"id":11,"terms":["Priya"],"replacements":{}}"#.data(using: .utf8)!
+        let old = try JSONDecoder().decode(EngineResponse.self, from: legacy)
+        XCTAssertEqual(old.terms, ["Priya"])
+        XCTAssertNil(old.corrections)
+        XCTAssertNil(old.contextCorrections)
+    }
+
+    func testLearnedFixesMergesSortsCaseInsensitivelyAndMarksContextPairs() {
+        let fixes = DictionaryView.learnedFixes(
+            corrections: [
+                "Olama": "Ollama",
+                "north wind": "Northwind",
+                "Avry": "Avery",
+            ],
+            contextCorrections: [
+                "Cash": "Kash",
+            ]
+        )
+        XCTAssertEqual(fixes, [
+            LearnedFix(heard: "Avry", term: "Avery", fitsSentenceOnly: false),
+            LearnedFix(heard: "Cash", term: "Kash", fitsSentenceOnly: true),
+            LearnedFix(heard: "north wind", term: "Northwind", fitsSentenceOnly: false),
+            LearnedFix(heard: "Olama", term: "Ollama", fitsSentenceOnly: false),
+        ])
+        XCTAssertEqual(fixes.map(\.id), ["direct Avry", "context Cash", "direct north wind", "direct Olama"])
+        XCTAssertEqual(DictionaryView.learnedFixes(corrections: [:], contextCorrections: [:]), [])
+        // The same heard text in both maps is two rows, and the list can tell them apart.
+        let both = DictionaryView.learnedFixes(corrections: ["cash": "Kash"], contextCorrections: ["cash": "Kash"])
+        XCTAssertEqual(both.count, 2)
+        XCTAssertEqual(Set(both.map(\.id)).count, 2)
+    }
+
 }

@@ -246,6 +246,8 @@ struct EngineResponse: Codable, Equatable, Sendable {
     let rows: [HistoryRow]?
     let terms: [String]?
     let replacements: [String: String]?
+    let corrections: [String: String]?
+    let contextCorrections: [String: String]?
     let config: [String: JSONValue]?
     let suggestions: [LearnedSuggestion]?
     let suggestion: LearnedSuggestion?
@@ -288,7 +290,9 @@ struct EngineResponse: Codable, Equatable, Sendable {
         case id, raw, clean, cleanText = "clean_text", rewrite, sttMS = "stt_ms", llmMS = "llm_ms", model, whisper, cleanup
         case errorMessage = "error_message"
         case high, highModel = "high_model", keepAlive = "keep_alive"
-        case guardFired = "guard_fired", rowID = "row_id", row, rows, terms, replacements, config, suggestions, suggestion
+        case guardFired = "guard_fired", rowID = "row_id", row, rows, terms, replacements
+        case corrections, contextCorrections = "context_corrections"
+        case config, suggestions, suggestion
         case learningActionID = "action_id", learningActionStatus = "action_status", learningClientToken = "client_token", term
         case session, sessions, sessionID = "session_id", title, startedAt = "started_at", endedAt = "ended_at"
         case summary, notePath = "note_path", transcriptPath = "transcript_path", chunkCount = "chunk_count", chunks

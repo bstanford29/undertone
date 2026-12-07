@@ -823,6 +823,154 @@ class LearningTests(unittest.TestCase):
         self.assertEqual(learning.list_suggestions(), [])
         self.assertEqual(dictionary.load_dictionary()["corrections"], {"Prea": "Priya"})
 
+    def test_remove_explicit_correction_removes_from_either_map_and_keeps_term(self):
+        row_id = self._row()
+        direct = learning.propose("tail scale", "Tailscale", row_id, "com.example.editor")
+        contextual = learning.propose("cash", "Kash", row_id, "com.example.editor")
+        learning.act(direct["id"], "add")
+        learning.act(contextual["id"], "add")
+
+        after_direct = learning.remove_explicit_correction("Tail Scale", "Tailscale")
+        self.assertIn("Tailscale", after_direct["terms"])
+        self.assertEqual(after_direct["corrections"], {})
+        self.assertEqual(after_direct["context_corrections"], {"cash": "Kash"})
+
+        after_context = learning.remove_explicit_correction("CASH", "Kash")
+        self.assertIn("Kash", after_context["terms"])
+        self.assertEqual(after_context["corrections"], {})
+        self.assertEqual(after_context["context_corrections"], {})
+
+        # Removing a missing pair is a no-op and returns the dictionary unchanged.
+        unchanged = learning.remove_explicit_correction("missing", "NoSuchTerm")
+        self.assertEqual(unchanged, after_context)
+
+    def test_remove_explicit_correction_leaves_pair_for_another_term_alone(self):
+        dictionary.add_term("Priya", "Prea")
+        saved = learning.remove_explicit_correction("Prea", "Pria")
+        self.assertEqual(saved["corrections"], {"Prea": "Priya"})
+
+    def test_remove_explicit_correction_spends_approval_so_fix_can_be_offered_again(self):
+        row_id = self._row()
+        approved = learning.propose("Versel", "Vercel", row_id, "com.example.editor")
+        learning.act(approved["id"], "add")
+        self.assertIsNone(learning.propose("Versel", "Vercel", row_id, "com.example.editor"))
+
+        learning.remove_explicit_correction("Versel", "Vercel")
+        self.assertIn("Vercel", dictionary.load_dictionary()["terms"])
+        self.assertEqual(dictionary.load_dictionary()["corrections"], {})
+
+        again = learning.propose("Versel", "Vercel", row_id, "com.example.editor")
+        self.assertIsNotNone(again)
+        with self.assertRaises(ValueError):
+            learning.act(approved["id"], "add")
+
+    def test_a_pending_inbox_add_cannot_bring_a_removed_pair_back(self):
+        with history._connect() as db:
+            learning._ensure_schema(db)
+            db.execute(
+                "INSERT INTO dictionary_writes (term, created_at, produced) VALUES (?, ?, ?)",
+                ("Tailscale", 1.0, "tail scale"),
+            )
+
+        learning.remove_explicit_correction("TAIL SCALE", "Tailscale")
+        learning.recover_pending_dictionary_writes()
+        saved = dictionary.load_dictionary()
+        self.assertIn("Tailscale", saved["terms"])
+        self.assertEqual(saved["corrections"], {})
+        self.assertEqual(saved["context_corrections"], {})
+        with history._connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM dictionary_writes").fetchone()[0], 0)
+
+    def test_a_removed_pair_stays_removed_when_an_interrupted_learn_is_resolved(self):
+        row_id = self._row()
+        original_add_term = dictionary.add_term
+
+        def save_then_fail(*args, **kwargs):
+            original_add_term(*args, **kwargs)
+            raise OSError("synthetic dictionary failure")
+
+        with patch.object(dictionary, "add_term", side_effect=save_then_fail):
+            with self.assertRaises(OSError):
+                learning.auto_learn(
+                    "Prea", "Priya", row_id, "com.example.editor", enabled=True,
+                    client_token="interrupted-token",
+                )
+        self.assertEqual(dictionary.load_dictionary()["corrections"], {"Prea": "Priya"})
+
+        after = learning.remove_explicit_correction("Prea", "Priya")
+        self.assertEqual(after["corrections"], {})
+        self.assertIn("Priya", after["terms"])
+
+        # The app resolves the interrupted learn by its token, or sends it again.
+        resolved = learning.lookup("interrupted-token")
+        self.assertEqual(resolved["status"], "learned")
+        self.assertEqual(dictionary.load_dictionary()["corrections"], {})
+        retried = learning.auto_learn(
+            "Prea", "Priya", row_id, "com.example.editor", enabled=True,
+            client_token="interrupted-token",
+        )
+        self.assertEqual(retried["status"], "learned")
+        self.assertEqual(dictionary.load_dictionary()["corrections"], {})
+        # Undo still takes the word back.
+        self.assertEqual(learning.undo(resolved["action_id"])["status"], "removed")
+        self.assertNotIn("Priya", dictionary.load_dictionary()["terms"])
+
+    def test_an_interrupted_removal_has_already_spent_the_approval(self):
+        row_id = self._row()
+        approved = learning.propose("Versel", "Vercel", row_id, "com.example.editor")
+        learning.act(approved["id"], "add")
+        original_remove = dictionary.remove_correction
+
+        def remove_then_fail(*args, **kwargs):
+            original_remove(*args, **kwargs)
+            raise OSError("synthetic interruption")
+
+        with patch.object(dictionary, "remove_correction", side_effect=remove_then_fail):
+            with self.assertRaises(OSError):
+                learning.remove_explicit_correction("Versel", "Vercel")
+        self.assertEqual(dictionary.load_dictionary()["corrections"], {})
+        # The pair is gone, so the same fix can be offered and learned again.
+        self.assertIsNotNone(learning.propose("Versel", "Vercel", row_id, "com.example.editor"))
+
+    def test_a_pair_journaled_while_it_is_being_removed_does_not_come_back(self):
+        row_id = self._row()
+        approved = learning.propose("Versel", "Vercel", row_id, "com.example.editor")
+        learning.act(approved["id"], "add")
+        real_begin = learning._begin_ownership_transaction
+        calls = []
+
+        def begin_after_a_late_journal_entry(db):
+            calls.append(1)
+            if len(calls) == 2:
+                # Another writer journals the same pair while no lock is held.
+                db.commit()
+                with history._connect() as other:
+                    other.execute(
+                        "INSERT INTO dictionary_writes (term, created_at, produced) VALUES (?, ?, ?)",
+                        ("Vercel", 1.0, "Versel"),
+                    )
+            real_begin(db)
+
+        with patch.object(learning, "_begin_ownership_transaction", side_effect=begin_after_a_late_journal_entry):
+            after = learning.remove_explicit_correction("Versel", "Vercel")
+        self.assertEqual(after["corrections"], {})
+        learning.recover_pending_dictionary_writes()
+        saved = dictionary.load_dictionary()
+        self.assertEqual(saved["corrections"], {})
+        self.assertIn("Vercel", saved["terms"])
+
+    def test_remove_explicit_correction_ignores_a_row_with_an_old_spelling(self):
+        row_id = self._row()
+        approved = learning.propose("Gittub", "GitHub", row_id, "com.example.editor")
+        learning.act(approved["id"], "add")
+        self.assertEqual(dictionary.load_dictionary()["corrections"], {"Gittub": "GitHub"})
+
+        # A stale row showed another spelling of the word. The saved pair is not that row.
+        unchanged = learning.remove_explicit_correction("Gittub", "GITHUB")
+        self.assertEqual(unchanged["corrections"], {"Gittub": "GitHub"})
+        # Its approval still stands, so the same fix is not offered again.
+        self.assertIsNone(learning.propose("Gittub", "GitHub", row_id, "com.example.editor"))
+
 
 if __name__ == "__main__":
     unittest.main()

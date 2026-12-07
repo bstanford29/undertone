@@ -667,17 +667,76 @@ struct WordDiffView: View {
     }
 }
 
+struct LearnedFix: Equatable, Identifiable, Sendable {
+    let heard: String
+    let term: String
+    let fitsSentenceOnly: Bool
+
+    /// The two maps can hold the same heard text, so the map is part of the identity.
+    var id: String { "\(fitsSentenceOnly ? "context" : "direct") \(heard)" }
+}
+
 struct DictionaryView: View {
     @EnvironmentObject private var model: AppModel
     @State private var terms: [String] = []
     @State private var replacements: [String: String] = [:]
+    @State private var corrections: [String: String] = [:]
+    @State private var contextCorrections: [String: String] = [:]
     @State private var newTerm = ""
     @State private var replacementPhrase = ""
     @State private var replacementText = ""
     @State private var errorMessage: String?
 
+    nonisolated static func learnedFixes(
+        corrections: [String: String],
+        contextCorrections: [String: String]
+    ) -> [LearnedFix] {
+        let direct = corrections.map { LearnedFix(heard: $0.key, term: $0.value, fitsSentenceOnly: false) }
+        let contextual = contextCorrections.map { LearnedFix(heard: $0.key, term: $0.value, fitsSentenceOnly: true) }
+        return (direct + contextual).sorted {
+            let order = $0.heard.localizedCaseInsensitiveCompare($1.heard)
+            if order != .orderedSame { return order == .orderedAscending }
+            if $0.heard != $1.heard { return $0.heard < $1.heard }
+            if $0.term != $1.term { return $0.term < $1.term }
+            return !$0.fitsSentenceOnly && $1.fitsSentenceOnly
+        }
+    }
+
+    private var fixes: [LearnedFix] {
+        Self.learnedFixes(corrections: corrections, contextCorrections: contextCorrections)
+    }
+
+    /// `--dictionary-section learned` opens a preview capture scrolled down to
+    /// the learned fixes, which sit below the first screenful.
+    nonisolated static func previewOpensAtLearnedFixes(
+        arguments: [String] = ProcessInfo.processInfo.arguments
+    ) -> Bool {
+        guard let index = arguments.firstIndex(of: "--dictionary-section"),
+              arguments.indices.contains(index + 1) else { return false }
+        return arguments[index + 1].lowercased() == "learned"
+    }
+
     var body: some View {
-        Form {
+        if model.previewMode, Self.previewOpensAtLearnedFixes() {
+            // Only a flagged preview capture scrolls. The live screen is the form alone.
+            ScrollViewReader { proxy in
+                form
+                    .task {
+                        // The rows arrive with the first load; scroll once they exist.
+                        try? await Task.sleep(for: .milliseconds(400))
+                        if let lastReplacement = replacements.keys.sorted().last {
+                            proxy.scrollTo(lastReplacement, anchor: .top)
+                        }
+                    }
+            }
+        } else {
+            form
+        }
+    }
+
+    private var form: some View {
+        let learned = fixes
+        return Form {
             Section("Terms · \(terms.count)") {
                 ForEach(terms, id: \.self) { term in
                     HStack {
@@ -712,6 +771,32 @@ struct DictionaryView: View {
                         .disabled(replacementPhrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
+            Section("Learned fixes · \(learned.count)") {
+                if learned.isEmpty {
+                    Text("No learned fixes yet").foregroundStyle(.secondary)
+                }
+                ForEach(learned) { fix in
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(fix.heard)
+                            Image(systemName: "arrow.right").foregroundStyle(.secondary)
+                            Text(fix.term).foregroundStyle(.secondary)
+                            Spacer()
+                            if !model.previewMode {
+                                Button(role: .destructive) { removeCorrection(fix) } label: {
+                                    Image(systemName: "trash")
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                        }
+                        if fix.fitsSentenceOnly {
+                            Text("Changed only where the sentence means the name")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
             Section("Learned inbox · \(model.learnedSuggestions.count)") {
                 if model.learnedSuggestions.isEmpty {
                     Text("No pending suggestions").foregroundStyle(.secondary)
@@ -729,7 +814,7 @@ struct DictionaryView: View {
                     .padding(.vertical, 4)
                 }
             }
-            Text("Terms feed local Whisper and cleanup vocabulary. Replacements run after cleanup as plain text substitution.")
+            Text("Terms feed local Whisper and cleanup vocabulary. Replacements run after cleanup as plain text substitution. Learned fixes come from your own corrections: Undertone swaps the heard word for the right one.")
                 .foregroundStyle(.secondary)
             if let errorMessage {
                 Text(errorMessage).foregroundStyle(.red)
@@ -741,18 +826,27 @@ struct DictionaryView: View {
             await load()
             await model.refreshLearnedSuggestions()
         }
+        // Reload when a learn, an Undo or an inbox Add changed the dictionary
+        // while this screen is open.
+        .onChange(of: model.dictionaryRevision) { _, _ in
+            Task { await load() }
+        }
     }
 
     private func load() async {
         if model.previewMode {
             terms = PreviewFixtures.terms
             replacements = PreviewFixtures.replacements
+            corrections = PreviewFixtures.corrections
+            contextCorrections = PreviewFixtures.contextCorrections
             return
         }
         do {
             let response = try await model.engine.request(op: "dictionary.list")
             terms = response.terms ?? []
             replacements = response.replacements ?? [:]
+            corrections = response.corrections ?? [:]
+            contextCorrections = response.contextCorrections ?? [:]
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -780,6 +874,25 @@ struct DictionaryView: View {
             do {
                 let response = try await model.engine.request(op: "dictionary.remove", fields: ["term": .string(term)])
                 terms = response.terms ?? terms.filter { $0 != term }
+                corrections = response.corrections ?? corrections
+                contextCorrections = response.contextCorrections ?? contextCorrections
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func removeCorrection(_ fix: LearnedFix) {
+        Task {
+            do {
+                let response = try await model.engine.request(op: "dictionary.remove_correction", fields: [
+                    "heard": .string(fix.heard),
+                    "term": .string(fix.term),
+                ])
+                // The engine may finish an interrupted Add first, which can add a term.
+                terms = response.terms ?? terms
+                corrections = response.corrections ?? corrections
+                contextCorrections = response.contextCorrections ?? contextCorrections
             } catch {
                 errorMessage = error.localizedDescription
             }

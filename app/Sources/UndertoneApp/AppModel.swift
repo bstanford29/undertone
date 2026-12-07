@@ -137,6 +137,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var nudgeFraction: Double = 1
     @Published var configError: String?
     @Published var learnedSuggestions: [LearnedSuggestion] = []
+    /// Moves after each learning call that may have changed the dictionary
+    /// file, so an open Dictionary screen reloads its rows.
+    @Published private(set) var dictionaryRevision = 0
     @Published var learnFromCorrections = false
     /// Medium and High tidy brain dumps: false starts, repeats, and spoken
     /// corrections. The engine keeps the raw transcript in History.
@@ -877,6 +880,7 @@ final class AppModel: ObservableObject {
         switch policy {
         case .active(let actionID, let term):
             clearUnresolvedLearning()
+            dictionaryRevision += 1
             pendingLearningActionID = actionID
             pendingLearningTerm = term
             learningRecoveryPending = true
@@ -1356,6 +1360,7 @@ final class AppModel: ObservableObject {
         appBundleID: String
     ) async throws {
         if response.status == "learned" {
+            dictionaryRevision += 1
             let term = response.term ?? candidate.replacement
             if let actionStatus = response.learningActionStatus, actionStatus != "active" {
                 if let receipt = Self.learningUndoReceipt(status: actionStatus, term: term),
@@ -1375,6 +1380,7 @@ final class AppModel: ObservableObject {
                         "action_id": .number(Double(actionID))
                     ])
                     rollbackSucceeded = true
+                    dictionaryRevision += 1
                 } catch {
                     rollbackSucceeded = false
                 }
@@ -1456,6 +1462,7 @@ final class AppModel: ObservableObject {
             defer { learningUndoInFlight = false }
             do {
                 let response = try await engine.request(op: "learning.undo", fields: ["action_id": .number(Double(actionID))])
+                dictionaryRevision += 1
                 guard pendingLearningActionID == actionID else { return }
                 guard let receipt = Self.learningUndoReceipt(status: response.status, term: term) else {
                     learningRecoveryPending = true
@@ -1497,6 +1504,7 @@ final class AppModel: ObservableObject {
             do {
                 _ = try await engine.request(op: action, fields: ["suggestion_id": .number(Double(suggestion.id))])
                 learnedSuggestions.removeAll { $0.id == suggestion.id }
+                if action == "learned.add" { dictionaryRevision += 1 }
             } catch { statusText = "Learning unavailable: \(error.localizedDescription)" }
         }
     }
