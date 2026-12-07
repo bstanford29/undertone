@@ -889,6 +889,8 @@ struct DictionaryView: View {
                     "heard": .string(fix.heard),
                     "term": .string(fix.term),
                 ])
+                // The engine may finish an interrupted Add first, which can add a term.
+                terms = response.terms ?? terms
                 corrections = response.corrections ?? corrections
                 contextCorrections = response.contextCorrections ?? contextCorrections
             } catch {
