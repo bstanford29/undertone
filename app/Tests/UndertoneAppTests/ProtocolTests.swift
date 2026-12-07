@@ -1450,7 +1450,7 @@ final class ProtocolTests: XCTestCase {
             LearnedFix(heard: "north wind", term: "Northwind", fitsSentenceOnly: false),
             LearnedFix(heard: "Olama", term: "Ollama", fitsSentenceOnly: false),
         ])
-        XCTAssertEqual(fixes.map(\.id), ["avry", "cash", "north wind", "olama"])
+        XCTAssertEqual(fixes.map(\.id), ["direct Avry", "context Cash", "direct north wind", "direct Olama"])
         XCTAssertEqual(DictionaryView.learnedFixes(corrections: [:], contextCorrections: [:]), [])
         // The same heard text in both maps is two rows, and the list can tell them apart.
         let both = DictionaryView.learnedFixes(corrections: ["cash": "Kash"], contextCorrections: ["cash": "Kash"])
