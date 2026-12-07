@@ -517,12 +517,13 @@ def auto_learn(
             raise ValueError("A learning action must change the word")
         # "it" -> "IT" would recase an ordinary word in every later
         # dictation. The app falls back to the inbox, where the user sees
-        # the pair before it is saved. All capitals is how emphasis looks,
-        # so a word plus an ending ("CARS") counts as ordinary too. Mixed
-        # capitals are a name's own spelling ("macOS"), and only the exact
-        # word counts there, because the word list holds "maco".
-        if dictionary.is_common_word(replacement, inflected=replacement.isupper()):
-            raise ValueError("A capitals-only fix to an ordinary word needs approval")
+        # the pair before it is saved. All capitals is how emphasis looks
+        # ("STORIES"), and no word list can tell that from "NASA", so every
+        # all-capitals fix asks first. Mixed capitals are a name's own
+        # spelling ("macOS"); there only an exact dictionary word asks first,
+        # because the word list holds "maco".
+        if replacement.isupper() or dictionary.is_common_word(replacement, inflected=False):
+            raise ValueError("This capitals-only fix needs approval")
 
     term_key = replacement.casefold()
     with _LOCK:

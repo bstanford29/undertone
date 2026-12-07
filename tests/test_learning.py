@@ -769,16 +769,21 @@ class LearningTests(unittest.TestCase):
         words_file.write_text("it\nus\ncar\nmaco\n")
         with patch.object(dictionary, "WORDS_PATH", words_file):
             before = dictionary.load_dictionary()["terms"]
-            # All capitals is how emphasis looks, so a word plus an ending counts too.
-            for produced, replacement in (("it", "IT"), ("us", "US"), ("cars", "CARS")):
+            # All capitals is how emphasis looks, whatever the word: no word
+            # list can tell "STORIES" from "NASA", so each one asks first.
+            for produced, replacement in (
+                ("it", "IT"), ("us", "US"), ("cars", "CARS"),
+                ("stories", "STORIES"), ("approved", "APPROVED"), ("nasa", "NASA"),
+            ):
                 with self.assertRaises(ValueError):
                     learning.auto_learn(produced, replacement, row_id, "com.example.editor", enabled=True)
             self.assertEqual(dictionary.load_dictionary()["terms"], before)
             # The inbox still offers it: the user sees the pair before it is saved.
-            self.assertIsNotNone(learning.propose("it", "IT", row_id, "com.example.editor"))
+            for produced, replacement in (("it", "IT"), ("stories", "STORIES"), ("nasa", "NASA")):
+                self.assertIsNotNone(learning.propose(produced, replacement, row_id, "com.example.editor"))
             self.assertEqual(dictionary.load_dictionary()["terms"], before)
-            # A name is not an ordinary word because a shorter word plus an ending spells it.
-            for produced, replacement in (("nasa", "NASA"), ("Macos", "macOS")):
+            # Mixed capitals are a name's own spelling. "maco" plus "s" does not make it ordinary.
+            for produced, replacement in (("Macos", "macOS"), ("Iphone", "iPhone")):
                 learned = learning.auto_learn(produced, replacement, row_id, "com.example.editor", enabled=True)
                 self.assertEqual(learned["status"], "learned")
 
