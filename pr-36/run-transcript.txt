@@ -1,0 +1,65 @@
+demo4 $ # 1. Before this PR: a learned fix cannot be removed without removing the word
+demo4 $ cd base && git log --oneline -1
+7884fba (HEAD -> phase-12-learn-more-fixes, origin/phase-12-learn-more-fixes) Ask first for every all-capitals fix
+base $ python ~/remove_fix.py
+1. You make two fixes, and Undertone learns them.
+  "Prea" to "Priya":            learned
+  "tail scale" to "Tailscale":  learned
+2. What the engine has learned. This PR shows this list on the Dictionary screen.
+  learned fixes:                Prea -> Priya, tail scale -> Tailscale
+  you dictate:                  Send it to Prea.
+  Undertone types:              Send it to Priya.
+3. You press remove on "Prea -> Priya".
+  the engine answers:           no such operation (Unknown operation)
+4. You dictate the same sentence again.
+  you dictate:                  Send it to Prea.
+  Undertone types:              Send it to Priya.
+base $ # 2. This PR: remove one fix. The word stays, and the fix stops
+base $ cd ../pr && git log --oneline -1
+d20c05d (HEAD -> phase-12-learned-fixes-screen, origin/phase-12-learned-fixes-screen) Refresh the terms after removing a learned fix
+pr $ python ~/remove_fix.py
+1. You make two fixes, and Undertone learns them.
+  "Prea" to "Priya":            learned
+  "tail scale" to "Tailscale":  learned
+2. What the engine has learned. This PR shows this list on the Dictionary screen.
+  learned fixes:                Prea -> Priya, tail scale -> Tailscale
+  you dictate:                  Send it to Prea.
+  Undertone types:              Send it to Priya.
+3. You press remove on "Prea -> Priya".
+  learned fixes left:           tail scale -> Tailscale
+  "Priya" still in the words:   yes
+4. You dictate the same sentence again.
+  you dictate:                  Send it to Prea.
+  Undertone types:              Send it to Prea.
+pr $ # 3. The scoreboard on this code (plays at 10x)
+pr $ python bench/scorecard.py --model qwen3.5:27b-nvfp4
+level=medium model=qwen3.5:27b-nvfp4 commit=d20c05d
+
+                                baseline       now  change
+Word fix is noticed                19/19     19/19      +0
+Fix sticks, long dictation         19/19     19/19      +0
+Fix sticks, short dictation        19/19     19/19      +0
+Whole loop, long dictation         19/19     19/19      +0
+Whole loop, short dictation        19/19     19/19      +0
+Unrelated text left alone            7/7       7/7      +0
+Brain-dump tidy cases              30/34     30/34      +0
+
+Nothing dropped below the baseline.
+pr $ # 4. The Python tests (plays at 5x)
+pr $ python -m unittest discover -s tests 2>&1 | tail -4
+----------------------------------------------------------------------
+Ran 382 tests in 87.933s
+
+OK
+pr $ # 5. Nothing changed in the checkout, and CI on this head
+pr $ git status --short | wc -l
+       0
+pr $ gh pr checks 36 --repo bstanford29/undertone
+]11;?\Working...
+All checks were successful
+0 cancelled, 0 failing, 1 successful, 0 skipped, and 0 pending checks
+
+   NAME                                 DESCRIPTION  ELAPSED  URL                               
+✓  CI/Swift and Python verification...               2m53s    https://github.com/bstanford29/...
+pr $ exit
+
