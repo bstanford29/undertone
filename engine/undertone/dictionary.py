@@ -356,11 +356,24 @@ def _corrections_matcher(pairs: tuple[tuple[str, str], ...]) -> tuple[re.Pattern
     return pattern, tuple(term for _phrase, term in ordered)
 
 
+def _replacement_spans(text: str, replacements: dict[str, Any]) -> list[tuple[int, int]]:
+    """Where a replacement phrase the user wrote matches ``text``."""
+    spans: list[tuple[int, int]] = []
+    for phrase in replacements:
+        phrase_str = str(phrase)
+        if not phrase_str:
+            continue
+        pattern = re.compile(rf"(?<!\w){re.escape(phrase_str)}(?!\w)", re.IGNORECASE)
+        spans.extend(match.span() for match in pattern.finditer(text) if match.end() > match.start())
+    return spans
+
+
 def apply_corrections(text: str, dictionary: dict[str, Any] | None = None) -> str:
     """Apply exact, case-insensitive, whole-phrase learned corrections.
 
     All pairs are matched in one pass over ``text``, so one pair never
-    rewrites what another pair wrote.
+    rewrites what another pair wrote. Text that a replacement phrase matches
+    is left alone: the rule the user wrote wins over a learned pair.
     """
     dictionary = load_dictionary() if dictionary is None else dictionary
     corrections = dictionary.get("corrections") or {}
@@ -368,4 +381,11 @@ def apply_corrections(text: str, dictionary: dict[str, Any] | None = None) -> st
     if matcher is None:
         return text
     pattern, terms = matcher
-    return pattern.sub(lambda match: terms[match.lastindex - 1], text)
+    claimed = _replacement_spans(text, dictionary.get("replacements") or {})
+
+    def swap(match: re.Match[str]) -> str:
+        if any(start < match.end() and match.start() < end for start, end in claimed):
+            return match.group(0)
+        return terms[match.lastindex - 1]
+
+    return pattern.sub(swap, text)

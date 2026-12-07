@@ -414,6 +414,15 @@ class CleanupTests(unittest.TestCase):
         result = cleanup.clean_result("Ask Preeah then add my sig", "none", dictionary, cfg())
         self.assertEqual(result["clean_text"], "Ask Priya then add Thanks, Priya")
 
+    def test_snippet_wins_over_a_learned_pair_on_the_same_words(self):
+        dictionary = {
+            "terms": [],
+            "replacements": {"Prea signature": "Thanks, P."},
+            "corrections": {"Prea": "Priya"},
+        }
+        result = cleanup.clean_result("Add Prea signature and tell Prea", "none", dictionary, cfg())
+        self.assertEqual(result["clean_text"], "Add Thanks, P. and tell Priya")
+
     def test_short_dictation_is_not_sent_to_the_model_for_a_pair_the_prompt_left_out(self):
         filler = {f"word{index}": f"Name{index}" for index in range(200)}
         data = {"terms": ["Kash"], "replacements": {}, "corrections": {}, "context_corrections": {**filler, "Cash": "Kash"}}
@@ -732,6 +741,25 @@ class LongTranscriptTests(unittest.TestCase):
         self.assertIn("Tailscale", result["clean_text"])
         self.assertNotIn("tail", result["clean_text"])
 
+    def test_a_phrase_with_a_sentence_mark_stays_in_one_piece(self):
+        # 157 words end at "Dr."; the next sentence opens with "Prea" and would start a new piece.
+        lead = " ".join(f"Item {index} is ready for the close review today." for index in range(17))
+        text = (
+            lead
+            + " Send notes to Dr. Prea will sign them today."
+            + " " + " ".join(f"Item {index} is ready for the close review today." for index in range(20, 32))
+        )
+        dictionary = {"terms": [], "replacements": {}, "corrections": {"Dr. Prea": "Dr. Priya"}}
+        self.assertTrue(cleanup.split_for_cleanup(text)[0].endswith("Dr."))
+        pieces = cleanup.split_for_cleanup(text, dictionary=dictionary)
+        self.assertEqual(" ".join(pieces), text)
+        self.assertEqual(sum("Dr. Prea" in piece for piece in pieces), 1)
+
+        with patch.object(cleanup, "_call_ollama", side_effect=lambda system, raw, *args, **kwargs: raw):
+            result = cleanup.clean_result(text, "medium", dictionary, cfg())
+        self.assertGreater(result["pieces"], 1)
+        self.assertIn("Dr. Priya will sign", result["clean_text"])
+
     def test_a_long_run_on_is_split_into_even_parts(self):
         text = " ".join(["word"] * 280)
         pieces = cleanup.split_for_cleanup(text)
@@ -848,6 +876,50 @@ class StreamCleanupTests(unittest.TestCase):
             expected = cleanup.clean_result(self.RAW, "medium", dictionary, cfg())
         self.assertEqual(_without_chunks(result), expected)
         self.assertIn("Claude Code", result["clean_text"])
+
+    def test_snippet_completed_by_a_learned_fix_is_the_same_typed_live(self):
+        dictionary = {
+            "terms": [],
+            "replacements": {"Priya Vale": "Priya Vale (priya@example.com)"},
+            "corrections": {"Prea": "Priya"},
+        }
+        # "Prea" is a complete word, and committable, before "Vale" arrives.
+        deltas = ["alpha beta gamma delta epsilon zeta eta Prea ", "Vale ", "theta"]
+        result, chunks = self._stream(deltas, dictionary=dictionary)
+        with patch.object(cleanup, "_call_ollama", return_value="".join(deltas)):
+            expected = cleanup.clean_result(self.RAW, "medium", dictionary, cfg())
+        self.assertEqual(_without_chunks(result), expected)
+        committed = "".join(frame["chunk"] for frame in chunks)
+        self.assertTrue(chunks)
+        self.assertTrue(result["clean_text"].startswith(committed))
+        self.assertIn("Priya Vale (priya@example.com) theta", result["clean_text"])
+
+    def test_term_completed_by_a_learned_fix_is_cased_the_same_typed_live(self):
+        dictionary = {
+            "terms": ["Use Tailscale"],
+            "replacements": {},
+            "corrections": {"tail scale": "Tailscale"},
+        }
+        # One word of holdback would type "use" before "tail scale" is in view.
+        self.assertEqual(cleanup._holdback_words(dictionary), 2)
+        deltas = ["alpha beta gamma delta epsilon zeta use tail ", "scale ", "theta"]
+        result, chunks = self._stream(deltas, dictionary=dictionary)
+        with patch.object(cleanup, "_call_ollama", return_value="".join(deltas)):
+            expected = cleanup.clean_result(self.RAW, "medium", dictionary, cfg())
+        self.assertEqual(_without_chunks(result), expected)
+        committed = "".join(frame["chunk"] for frame in chunks)
+        self.assertTrue(chunks)
+        self.assertNotIn("use", committed)
+        self.assertEqual(result["clean_text"], "alpha beta gamma delta epsilon zeta Use Tailscale theta")
+
+    def test_a_commit_is_made_only_where_both_sides_clean_the_same_apart(self):
+        dictionary = {"terms": [], "replacements": {"Priya Vale": "PV"}, "corrections": {"Prea": "Priya"}}
+        text = "one two Prea Vale"
+        # After "Prea" the two sides differ from the whole, so the cut moves back.
+        self.assertEqual(cleanup._consistent_end(text, 0, len("one two Prea"), len(text), dictionary), len("one two"))
+        self.assertEqual(cleanup._consistent_end(text, 0, len("one two"), len(text), dictionary), len("one two"))
+        # No cut passes inside the phrase itself: nothing is typed yet.
+        self.assertEqual(cleanup._consistent_end("Prea Vale", 0, len("Prea"), len("Prea Vale"), dictionary), 0)
 
     def test_nothing_is_typed_until_the_typed_text_keeps_sixty_percent(self):
         dictionary = {"terms": ["Tailscale"], "replacements": {}, "corrections": {"tail scale": "Tailscale"}}

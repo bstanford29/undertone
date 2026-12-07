@@ -133,6 +133,16 @@ class DictionaryTests(unittest.TestCase):
             'Ask Priya and Briya about Tailscale, then the Tale.',
         )
 
+    def test_learned_pair_leaves_text_a_replacement_phrase_matches(self):
+        data = {
+            'replacements': {'Prea signature': 'Thanks, P.'},
+            'corrections': {'Prea': 'Priya'},
+        }
+        self.assertEqual(
+            dictionary.apply_corrections('Add Prea signature and tell Prea', data),
+            'Add Prea signature and tell Priya',
+        )
+
     def test_prompt_pairs_leave_out_text_that_could_end_the_quoted_format(self):
         entries = {
             'ca"sh': 'Kash',

@@ -468,7 +468,8 @@ def _postprocess(value: str, dictionary: dict[str, Any]) -> str:
     from .dictionary import apply_corrections, apply_replacements
 
     # Learned pairs match the cleaned text itself. They run first so they never
-    # rewrite the output of a replacement the user wrote.
+    # rewrite the output of a replacement the user wrote, and they leave alone
+    # any text a replacement phrase already matches.
     value = apply_corrections(value, dictionary)
     value = apply_replacements(value, dictionary)
     value = apply_term_casing(value, dictionary)
@@ -594,8 +595,23 @@ def _multiword_phrases(dictionary: dict[str, Any]) -> list[str]:
 
 
 def _holdback_words(dictionary: dict[str, Any]) -> int:
-    """Words to keep back so the longest dictionary phrase is seen whole."""
-    return max((len(phrase.split()) for phrase in _multiword_phrases(dictionary)), default=1) - 1
+    """Words to keep back so every dictionary rule sees its whole match.
+
+    A phrase of n words needs n - 1. A learned pair can also complete a longer
+    replacement or term ("clod code" -> "Claude code" -> "Claude Code"), and
+    each later word of that phrase may come from a pair's heard words.
+    """
+    source = dictionary or {}
+    direct = max((len(phrase.split()) for phrase in _multiword_phrases(dictionary)), default=1) - 1
+    heard = max((len(str(phrase).split()) for phrase in (source.get("corrections") or {})), default=1)
+    later = max(
+        (
+            len(str(phrase).split())
+            for phrase in (*(source.get("replacements") or {}), *(source.get("terms") or []))
+        ),
+        default=1,
+    )
+    return max(direct, (later - 1) * max(heard, 1))
 
 
 def _phrase_patterns(dictionary: dict[str, Any]) -> list[re.Pattern[str]]:
@@ -630,6 +646,27 @@ def _phrase_safe_end(text: str, end: int, patterns: list[re.Pattern[str]], start
             break
         end = len(text[:phrase_start].rstrip())
     return end
+
+
+def _consistent_end(
+    text: str, start: int, end: int, visible_end: int, dictionary: dict[str, Any], max_steps: int = 12
+) -> int:
+    """Move a cut back until both sides, cleaned apart, equal the text cleaned together.
+
+    This is the exact test for a safe commit: whatever the dictionary rules
+    do, and however one rule feeds another, the text typed now is the text
+    that cleaning everything in view would give. Returns ``start`` when no
+    cut within ``max_steps`` words passes, so nothing is typed yet.
+    """
+    if end <= start:
+        return end
+    together = _postprocess_span(text[start:visible_end], dictionary)
+    word_ends = [start + match.end() for match in re.finditer(r"\S+", text[start:end])]
+    for cut in reversed(word_ends[-max_steps:]):
+        apart = _postprocess_span(text[start:cut], dictionary) + _postprocess_span(text[cut:visible_end], dictionary)
+        if apart == together:
+            return cut
+    return start
 
 
 def _postprocess_span(span: str, dictionary: dict[str, Any]) -> str:
@@ -742,7 +779,13 @@ def split_for_cleanup(
     count = 0
     for sentence in sentences:
         size = len(sentence.split())
-        if current and count + size > piece_words and not starts_correction(sentence):
+        if (
+            current
+            and count + size > piece_words
+            and not starts_correction(sentence)
+            # A phrase such as "Dr. Prea" holds a sentence mark: keep it in one piece.
+            and not _inside_phrase(current[-1].split() + sentence.split(), len(current[-1].split()), patterns, reach)
+        ):
             pieces.append(" ".join(current))
             current, count = [], 0
         current.append(sentence)
@@ -942,6 +985,8 @@ def stream_clean_result(
             return
         split = _committable_end(accumulated, holdback, finalized=False)
         split = _phrase_safe_end(accumulated, split, phrase_patterns, committed_raw_len)
+        visible_end = _committable_end(accumulated, 0, finalized=False)
+        split = _consistent_end(accumulated, committed_raw_len, split, visible_end, dictionary)
         if split <= committed_raw_len:
             return
         span = accumulated[committed_raw_len:split]

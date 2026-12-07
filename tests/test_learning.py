@@ -633,6 +633,59 @@ class LearningTests(unittest.TestCase):
         self.assertEqual(learning.undo(learned["action_id"])["status"], "superseded")
         self.assertEqual(dictionary.load_dictionary()["corrections"], {"Versel": "Vercel"})
 
+    def test_an_approval_ends_when_its_term_is_removed(self):
+        row_id = self._row()
+        approved = learning.propose("Versel", "Vercel", row_id, "com.example.editor")
+        learning.act(approved["id"], "add")
+        learning.remove_explicit_term("Vercel")
+        self.assertEqual(dictionary.load_dictionary()["corrections"], {})
+
+        # The same pair is learned again, then a manual add takes the term.
+        learned = learning.auto_learn("Versel", "Vercel", row_id, "com.example.editor", enabled=True)
+        learning.add_explicit_term("Vercel")
+        self.assertEqual(learning.undo(learned["action_id"])["status"], "superseded")
+        saved = dictionary.load_dictionary()
+        self.assertIn("Vercel", saved["terms"])
+        self.assertEqual(saved["corrections"], {})
+
+        # The old approval is spent, so the same fix can be offered again.
+        learning.remove_explicit_term("Vercel")
+        again = learning.propose("Versel", "Vercel", row_id, "com.example.editor")
+        self.assertIsNotNone(again)
+        with self.assertRaises(ValueError):
+            learning.act(approved["id"], "add")
+
+    def test_schema_migration_survives_another_process_adding_the_column_first(self):
+        with history._connect() as db:
+            db.execute(
+                "CREATE TABLE dictionary_writes (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "term TEXT NOT NULL, created_at REAL NOT NULL)"
+            )
+
+            class RacingConnection:
+                """Adds the column right after this process checked for it."""
+
+                def __init__(self, real):
+                    self.real = real
+                    self.raced = False
+
+                def execute(self, sql, *args):
+                    result = self.real.execute(sql, *args)
+                    if not self.raced and sql == "PRAGMA table_info(dictionary_writes)":
+                        rows = result.fetchall()
+                        self.raced = True
+                        self.real.execute("ALTER TABLE dictionary_writes ADD COLUMN produced TEXT")
+                        return rows
+                    return result
+
+            racing = RacingConnection(db)
+            learning._ensure_schema(racing)
+            self.assertTrue(racing.raced)
+            self.assertTrue(learning._has_column(db, "dictionary_writes", "produced"))
+            # A failure that is not this race still surfaces.
+            with self.assertRaises(sqlite3.OperationalError):
+                learning._add_column_once(db, "no_such_table", "produced", "TEXT")
+
     def test_automatic_learning_never_replaces_a_pair_for_another_term(self):
         row_id = self._row()
         approved = learning.propose("cash", "Kash", row_id, "com.example.editor")

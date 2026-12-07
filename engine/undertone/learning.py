@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 import threading
 import time
 from typing import Any
@@ -65,12 +66,8 @@ def _ensure_schema(db: Any) -> None:
     db.execute(_SUPPRESSION_SCHEMA)
     db.execute(_ACTION_SCHEMA)
     db.execute(_DICTIONARY_WRITE_SCHEMA)
-    columns = {row[1] for row in db.execute("PRAGMA table_info(learning_actions)")}
-    if "client_token" not in columns:
-        db.execute("ALTER TABLE learning_actions ADD COLUMN client_token TEXT")
-    write_columns = {row[1] for row in db.execute("PRAGMA table_info(dictionary_writes)")}
-    if "produced" not in write_columns:
-        db.execute("ALTER TABLE dictionary_writes ADD COLUMN produced TEXT")
+    _add_column_once(db, "learning_actions", "client_token", "TEXT")
+    _add_column_once(db, "dictionary_writes", "produced", "TEXT")
     db.execute(
         "CREATE INDEX IF NOT EXISTS learning_actions_term_idx "
         "ON learning_actions(term_key, status)"
@@ -83,6 +80,22 @@ def _ensure_schema(db: Any) -> None:
         "CREATE INDEX IF NOT EXISTS learned_suggestions_pending_idx "
         "ON learned_suggestions(status, created_at DESC)"
     )
+
+
+def _has_column(db: Any, table: str, column: str) -> bool:
+    return column in {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+
+
+def _add_column_once(db: Any, table: str, column: str, declaration: str) -> None:
+    """Add a column an older store lacks. Two processes may try at the same moment."""
+    if _has_column(db, table, column):
+        return
+    try:
+        db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+    except sqlite3.OperationalError:
+        # Another process added it between the check and the change.
+        if not _has_column(db, table, column):
+            raise
 
 
 def _phrase(value: Any, name: str) -> str:
@@ -290,7 +303,15 @@ def remove_explicit_term(term: str) -> dict[str, Any]:
             # Preserve the durable cancellation before the separate YAML write,
             # then serialize the removal itself with other ownership mutations.
             _begin_ownership_transaction(db)
-            return dictionary.remove_term(term)
+            dictionary_data = dictionary.remove_term(term)
+            # The term's pairs went with it. An inbox approval of one of them
+            # no longer stands behind a pair that is learned again later, and
+            # the same fix may be offered again.
+            db.execute(
+                "UPDATE learned_suggestions SET status = 'removed' WHERE replacement_key = ? AND status = 'added'",
+                (term_key,),
+            )
+            return dictionary_data
 
 
 def propose(
@@ -323,7 +344,8 @@ def propose(
             return None
         if db.execute(
             """SELECT 1 FROM learned_suggestions
-               WHERE produced_key = ? AND replacement_key = ? AND app_bundle_id = ? AND status != 'ignored'""",
+               WHERE produced_key = ? AND replacement_key = ? AND app_bundle_id = ?
+                 AND status NOT IN ('ignored', 'removed')""",
             (produced_key, replacement_key, app_bundle_id),
         ).fetchone():
             return None
