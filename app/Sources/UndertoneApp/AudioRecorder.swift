@@ -166,7 +166,7 @@ final class AudioRecorder: @unchecked Sendable {
     /// exists only in the macOS 27 SDK, which ships with Swift 6.4, so older
     /// toolchains compile the plain call alone.
     private static func installTap(on input: AVAudioInputNode, block: @escaping AVAudioNodeTapBlock) throws {
-        #if compiler(>=6.4)
+        #if compiler(>=6.4) && canImport(MediaIntelligence)
         if #available(macOS 27, *) {
             try input.__installTap(onBus: 0, bufferSize: 1024, format: nil, error: (), block: block)
             return

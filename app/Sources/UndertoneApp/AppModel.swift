@@ -162,6 +162,10 @@ final class AppModel: ObservableObject {
     @Published private(set) var lastGuardRowID: Int?
     /// The History row the History screen should select when it opens.
     @Published var historyFocusRowID: Int?
+    /// The meeting session the Meetings screen should select when opened from
+    /// the pill, so recovery controls stay reachable even if another session
+    /// was previously selected.
+    @Published var meetingFocusSessionID: String?
     /// Set by Hide for an hour. The nub stays away until then; dictation
     /// and meeting states still show.
     @Published private(set) var pillHiddenUntil: Date?
@@ -188,13 +192,26 @@ final class AppModel: ObservableObject {
     private var unresolvedLearningFallback: PersistedLearningFallback?
     private var meetingsObservation: AnyCancellable?
     private var meetingStateObservation: AnyCancellable?
+    private var meetingErrorObservation: AnyCancellable?
     private var detectionObservation: AnyCancellable?
     private var nudgeTask: Task<Void, Never>?
     private var deferredMeetingNudge: DetectedMeeting?
     private var nudgeHovered = false
     private var meetingElapsedTask: Task<Void, Never>?
+    /// The meeting error text the pill last showed while capture runs. A
+    /// failing chunk sets the same text every 250 ms; the pill shows it once.
+    private var lastSurfacedRecordingError: String?
     /// Set by the app delegate, which owns the Quick note panel.
     var onQuickNoteToggle: (() -> Void)?
+    /// Test seams. Production keeps the defaults: real sleeps, the real
+    /// window, the real microphone recorder and the real focused element.
+    var pillSleep: @MainActor @Sendable (Duration) async throws -> Void = { duration in
+        try await Task.sleep(for: duration)
+    }
+    var onShowAppForTesting: ((AppPage?) -> Void)?
+    var startDictationRecorderForTesting: (() throws -> URL)?
+    var stopDictationRecorderForTesting: (() -> (url: URL?, seconds: Double))?
+    var snapshotTargetForTesting: (() -> TargetSnapshot)?
     private var watchdogTask: Task<Void, Never>?
     private var workingTask: Task<Void, Never>?
     private var workToken: UUID?
@@ -238,13 +255,13 @@ final class AppModel: ObservableObject {
         }
     }
 
-    init(socketPath: String? = nil, previewMode: Bool = false) {
+    init(socketPath: String? = nil, previewMode: Bool = false, manifestURL: URL? = nil) {
         let configured = socketPath ?? ProcessInfo.processInfo.environment["UNDERTONE_SOCKET"]
         engine = EngineClient(path: configured ?? NSString(string: "~/.undertone/engine.sock").expandingTildeInPath)
         self.previewMode = previewMode
         editWatcher = EditWatcher(inserter: inserter)
         meetings = MeetingModel(engine: EngineClient(path: configured ?? NSString(string: "~/.undertone/engine.sock").expandingTildeInPath),
-                                previewMode: previewMode)
+                                previewMode: previewMode, manifestURL: manifestURL)
         meetingsObservation = meetings.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
@@ -297,7 +314,7 @@ final class AppModel: ObservableObject {
         switch state {
         case .idle, .notice:
             return true
-        case .listening, .working, .inserted, .guarded, .error, .recording, .meetingDetected:
+        case .listening, .working, .inserted, .guarded, .error, .recording, .meetingStatus, .meetingError, .meetingDetected:
             return false
         }
     }
@@ -463,9 +480,7 @@ final class AppModel: ObservableObject {
         detectionObservation = $detectedMeeting.sink { [weak self] detected in
             MainActor.assumeIsolated { self?.detectionChanged(detected) }
         }
-        meetingStateObservation = meetings.$state.sink { [weak self] state in
-            MainActor.assumeIsolated { self?.meetingStateChanged(state) }
-        }
+        bindMeetingObservations()
         refreshPermissionsAndHotkey()
         if accessibilityUnavailable { statusText = "Accessibility permission required" }
         else if inputMonitoringUnavailable { statusText = "Input Monitoring permission required" }
@@ -503,6 +518,17 @@ final class AppModel: ObservableObject {
         Task { await meetings.loadSessions() }
         startPowerMonitor()
         startMeetingDetector()
+    }
+
+    /// Subscribes the pill lifecycle to `MeetingModel`'s published state and
+    /// error streams. Called from `start()` and directly by synthetic tests.
+    func bindMeetingObservations() {
+        meetingStateObservation = meetings.$state.sink { [weak self] state in
+            MainActor.assumeIsolated { self?.meetingStateChanged(state) }
+        }
+        meetingErrorObservation = meetings.$errorMessage.dropFirst().sink { [weak self] message in
+            MainActor.assumeIsolated { self?.meetingErrorMessageChanged(message) }
+        }
     }
 
     func refreshPermissions() {
@@ -612,7 +638,7 @@ final class AppModel: ObservableObject {
             return
         }
         switch pillState {
-        case .idle, .inserted, .guarded, .error, .notice, .meetingDetected:
+        case .idle, .inserted, .guarded, .error, .notice, .meetingDetected, .meetingStatus, .meetingError:
             break
         case .listening, .working, .recording:
             return
@@ -626,7 +652,7 @@ final class AppModel: ObservableObject {
         pillResetTask?.cancel()
         pillResetTask = nil
         workingNote = nil
-        target = inserter.snapshot()
+        target = snapshotTargetForTesting?() ?? inserter.snapshot()
         let hasSelectionText = Self.hasCommandSelection(target?.selectedText)
         let hasSelectionRange = (target?.selectedRange?.length ?? 0) > 0
         if hasSelectionText || hasSelectionRange {
@@ -650,7 +676,7 @@ final class AppModel: ObservableObject {
             commandMode = false
         }
         recorder.whisperMode = whisperMode
-        let feeder: LiveDictationFeeder? = (liveDictation && !commandMode && !previewMode)
+        let feeder: LiveDictationFeeder? = (liveDictation && !commandMode && !previewMode && startDictationRecorderForTesting == nil)
             ? LiveDictationFeeder(engine: engine)
             : nil
         if let feeder {
@@ -659,7 +685,11 @@ final class AppModel: ObservableObject {
             recorder.sampleHandler = nil
         }
         do {
-            _ = try recorder.start()
+            if let startDictationRecorderForTesting {
+                _ = try startDictationRecorderForTesting()
+            } else {
+                _ = try recorder.start()
+            }
             pillState = .listening(level: 0)
             if soundsEnabled { NSSound(named: "Tink")?.play() }
         } catch {
@@ -695,7 +725,16 @@ final class AppModel: ObservableObject {
         liveFeeder = nil
         // stop() flushes the last partial frame through the sample handler
         // before returning, so every sample is queued before finish runs.
-        let stopped = recorder.stop()
+        let stopped: URL?
+        let recordedSeconds: Double
+        if let stopDictationRecorderForTesting {
+            let result = stopDictationRecorderForTesting()
+            stopped = result.url
+            recordedSeconds = result.seconds
+        } else {
+            stopped = recorder.stop()
+            recordedSeconds = recorder.lastRecordedSeconds
+        }
         recorder.sampleHandler = nil
         guard let path = stopped, let target else {
             if let feeder { Task { await feeder.cancel() } }
@@ -703,12 +742,12 @@ final class AppModel: ObservableObject {
             showTransientError("Recording failed, no audio retained")
             return
         }
-        guard recorder.lastRecordedSeconds >= Self.minimumRecordedSeconds else {
+        guard recordedSeconds >= Self.minimumRecordedSeconds else {
             if let feeder { Task { await feeder.cancel() } }
             commandMode = false
             self.target = nil
             statusText = "No speech detected"
-            pillState = .idle
+            pillState = restPillState()
             showPendingLearningRecoveryIfSafe()
             return
         }
@@ -950,7 +989,7 @@ final class AppModel: ObservableObject {
             guard transcript.noSpeech != true, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 statusText = "No speech detected"
                 self.commandMode = false
-                pillState = .idle
+                pillState = restPillState()
                 showPendingLearningRecoveryIfSafe()
                 return
             }
@@ -1099,7 +1138,7 @@ final class AppModel: ObservableObject {
             try checkActiveWork(token)
             statusText = "No speech detected"
             self.commandMode = false
-            pillState = .idle
+            pillState = restPillState()
             showPendingLearningRecoveryIfSafe()
             return .finished
         }
@@ -1637,6 +1676,10 @@ final class AppModel: ObservableObject {
 
     func showApp(_ page: AppPage? = nil) {
         if let page { appPage = page }
+        if let onShowAppForTesting {
+            onShowAppForTesting(page)
+            return
+        }
         if !previewMode { externalTarget = captureExternalTarget() }
         if let mainWindow {
             mainWindow.makeKeyAndOrderFront(nil)
@@ -1677,6 +1720,22 @@ final class AppModel: ObservableObject {
     var listeningLevel: Double {
         guard case .listening(let level) = pillState else { return 0 }
         return level
+    }
+
+    /// The level the pill waveform draws right now: dictation's mic level, or
+    /// the louder of the two meeting levels scaled to match dictation's curve.
+    var waveformLevel: Double {
+        switch pillState {
+        case .listening(let level):
+            return level
+        case .recording:
+            return MeetingModel.waveformLevel(
+                microphone: meetings.microphoneLevel,
+                system: meetings.systemAudioLevel
+            )
+        default:
+            return 0
+        }
     }
 
     /// What the New note control does on the next click: stop what is
@@ -1814,7 +1873,7 @@ final class AppModel: ObservableObject {
                 self.nudgeFraction = max(0, remaining / total)
             }
             guard let self, case .meetingDetected = self.pillState else { return }
-            self.pillState = .idle
+            self.pillState = self.restPillState()
             self.nudgeTask = nil
             self.showPendingLearningRecoveryIfSafe()
         }
@@ -1827,7 +1886,7 @@ final class AppModel: ObservableObject {
         nudgeHovered = false
         nudgeFraction = 1
         if case .meetingDetected = pillState {
-            pillState = .idle
+            pillState = restPillState()
         }
     }
 
@@ -1848,30 +1907,191 @@ final class AppModel: ObservableObject {
         showNotice("Meeting ended", hold: FlowBarMetrics.meetingEndedHold)
     }
 
-    // MARK: - Recording clock
+    // MARK: - Meeting pill lifecycle
 
-    private func meetingStateChanged(_ state: MeetingModel.State) {
-        guard state == .recording else {
-            meetingElapsedTask?.cancel()
-            meetingElapsedTask = nil
-            if case .recording = pillState {
-                pillState = .idle
-                showPendingLearningRecoveryIfSafe()
-            }
-            return
+    /// The pill state the dock returns to whenever a transient notice or error
+    /// finishes. Never returns `.idle` while a meeting is in a non-idle state.
+    nonisolated static func restingPillState(
+        for meetingState: MeetingModel.State,
+        recordingStartedAt: Date?,
+        now: Date = Date()
+    ) -> PillState {
+        switch meetingState {
+        case .idle:
+            return .idle
+        case .starting:
+            return .meetingStatus(.preparing)
+        case .recording:
+            let elapsed = recordingStartedAt.map { max(0, now.timeIntervalSince($0)) } ?? 0
+            return .recording(elapsed: elapsed)
+        case .stopping:
+            return .meetingStatus(.savingAudio)
+        case .summarizing:
+            return .meetingStatus(.writingNotes)
+        case .error(let message):
+            return .meetingError(meetingProblemMessage(from: message))
         }
+    }
+
+    nonisolated static func isMeetingPillState(_ state: PillState) -> Bool {
+        switch state {
+        case .recording, .meetingStatus, .meetingError:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// True while dictation owns the pill (`endDictation` keys off `.listening`
+    /// and cleanup/insertion runs under `.working`). Meeting lifecycle updates
+    /// must never overwrite these states.
+    nonisolated static func isDictationActive(_ state: PillState) -> Bool {
+        switch state {
+        case .listening, .working:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Short, single-line pill wording for a meeting problem. Full detail stays
+    /// in the Meetings window that the Open Meetings button brings up.
+    nonisolated static func meetingProblemMessage(from raw: String) -> String {
+        let trimmed = raw
+            .split(whereSeparator: \.isNewline)
+            .first
+            .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+        guard !trimmed.isEmpty else { return "Meeting needs attention" }
+        let lower = trimmed.lowercased()
+        if lower.contains("microphone and screen recording") {
+            return "Mic & Screen Recording needed"
+        }
+        if lower.contains("screen recording permission") {
+            return "Screen Recording permission needed"
+        }
+        if lower.contains("microphone permission") {
+            return "Microphone permission needed"
+        }
+        if lower.contains("pending") || lower.contains("retained") {
+            return "Meeting audio needs retry"
+        }
+        if lower.hasPrefix("meeting capture failed:") {
+            return "Meeting capture failed"
+        }
+        if trimmed.hasSuffix(".") {
+            return String(trimmed.dropLast())
+        }
+        return trimmed
+    }
+
+    private func restPillState(now: Date = Date()) -> PillState {
+        Self.restingPillState(for: meetings.state, recordingStartedAt: meetings.recordingStartedAt, now: now)
+    }
+
+    private func beginMeetingPillLifecycle() {
         cancelNudge()
         clearPendingLearningUnlessRecovering()
         clearDeferredMeetingNudge()
         meetingElapsedTask?.cancel()
-        meetingElapsedTask = Task { [weak self] in
-            while !Task.isCancelled {
-                guard let self, self.meetings.state == .recording else { return }
-                let started = self.meetings.recordingStartedAt ?? Date()
-                self.pillState = .recording(elapsed: Date().timeIntervalSince(started))
-                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-            }
+        meetingElapsedTask = nil
+        pillResetTask?.cancel()
+        pillResetTask = nil
+        errorOffersRetry = false
+    }
+
+    private func meetingStateChanged(_ state: MeetingModel.State) {
+        if state != .recording {
+            lastSurfacedRecordingError = nil
         }
+        // Active dictation owns the pill until it settles; `restPillState()`
+        // restores the current meeting status once dictation finishes.
+        if Self.isDictationActive(pillState) {
+            if state != .recording {
+                meetingElapsedTask?.cancel()
+                meetingElapsedTask = nil
+            }
+            return
+        }
+        switch state {
+        case .idle:
+            meetingElapsedTask?.cancel()
+            meetingElapsedTask = nil
+            if Self.isMeetingPillState(pillState) {
+                pillState = .idle
+                showPendingLearningRecoveryIfSafe()
+            }
+        case .starting:
+            beginMeetingPillLifecycle()
+            pillState = .meetingStatus(.preparing)
+        case .recording:
+            beginMeetingPillLifecycle()
+            let started = meetings.recordingStartedAt ?? Date()
+            pillState = .recording(elapsed: max(0, Date().timeIntervalSince(started)))
+            let sleep = pillSleep
+            meetingElapsedTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    do { try await sleep(.milliseconds(500)) } catch { return }
+                    guard let self, self.meetings.state == .recording else { return }
+                    self.tickMeetingElapsed()
+                }
+            }
+        case .stopping:
+            // Preserve an auto-stop "Meeting ended" notice if already showing;
+            // its reset will land on the active meeting status when it ends.
+            guard pillState != .notice("Meeting ended") else {
+                meetingElapsedTask?.cancel()
+                meetingElapsedTask = nil
+                return
+            }
+            beginMeetingPillLifecycle()
+            pillState = .meetingStatus(.savingAudio)
+        case .summarizing:
+            guard pillState != .notice("Meeting ended") else {
+                meetingElapsedTask?.cancel()
+                meetingElapsedTask = nil
+                return
+            }
+            beginMeetingPillLifecycle()
+            pillState = .meetingStatus(.writingNotes)
+        case .error(let message):
+            beginMeetingPillLifecycle()
+            pillState = .meetingError(Self.meetingProblemMessage(from: message))
+        }
+    }
+
+    /// Advances the recording clock only when the pill is actually showing the
+    /// recording waveform, so a transient notice or error is never cut short.
+    private func tickMeetingElapsed(now: Date = Date()) {
+        guard meetings.state == .recording else { return }
+        guard case .recording = pillState else { return }
+        let started = meetings.recordingStartedAt ?? now
+        pillState = .recording(elapsed: max(0, now.timeIntervalSince(started)))
+    }
+
+    /// Surfaces meeting failures that only set `MeetingModel.errorMessage`
+    /// (such as permission checks, pending-audio guards, chunk failures, or
+    /// summary retries) on the pill with an Open Meetings button.
+    private func meetingErrorMessageChanged(_ message: String?) {
+        guard let message, !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            lastSurfacedRecordingError = nil
+            return
+        }
+        // `.error` states already drive the pill through `meetingStateChanged`.
+        if case .error = meetings.state { return }
+        // Never disrupt active dictation; `endDictation` keys off `.listening`.
+        if Self.isDictationActive(pillState) { return }
+        let nextState = PillState.meetingError(Self.meetingProblemMessage(from: message))
+        // A repeat of the error on screen must not restart its own hold.
+        if pillState == nextState { return }
+        // A failing chunk sets the same error every 250 ms while capture runs.
+        // Show it once, so the waveform and its Stop come back after the hold.
+        if meetings.state == .recording {
+            if lastSurfacedRecordingError == message { return }
+            lastSurfacedRecordingError = message
+        }
+        errorOffersRetry = false
+        pillState = nextState
+        schedulePillReset(from: nextState, after: FlowBarMetrics.errorHold)
     }
 
     // MARK: - Quick note
@@ -1927,9 +2147,9 @@ final class AppModel: ObservableObject {
         )
         if preservesRecovery { learningRecoveryPending = true }
         switch pillState {
-        case .idle, .notice:
+        case .idle, .notice, .recording, .meetingStatus:
             break
-        case .listening, .working, .inserted, .guarded, .error, .recording, .meetingDetected:
+        case .listening, .working, .inserted, .guarded, .error, .meetingDetected, .meetingError:
             return
         }
         if !preservesRecovery { clearPendingLearning() }
@@ -2041,18 +2261,20 @@ final class AppModel: ObservableObject {
         schedulePillReset(from: state, after: Self.hold(for: state))
     }
 
-    /// Folds the pill back to idle after `duration`, but never while the
-    /// pointer is on it: a hovered Undo or Insert again stays reachable.
+    /// Folds the pill back to its resting state after `duration`, but never
+    /// while the pointer is on it: a hovered Undo, Insert again or Stop stays
+    /// reachable.
     private func schedulePillReset(from expected: PillState, after duration: Duration) {
         pillResetTask?.cancel()
+        let sleep = pillSleep
         pillResetTask = Task { [weak self] in
-            do { try await Task.sleep(for: duration) } catch { return }
+            do { try await sleep(duration) } catch { return }
             while let self, self.pillHovered, self.pillState == expected {
-                do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+                do { try await sleep(.milliseconds(150)) } catch { return }
             }
             guard let self, self.pillState == expected else { return }
             let deferredMeeting = self.deferredMeetingNudge
-            self.pillState = .idle
+            self.pillState = self.restPillState()
             if case .notice = expected, !self.learningRecoveryPending {
                 self.pendingLearningActionID = nil
                 self.pendingLearningTerm = nil
@@ -2099,14 +2321,20 @@ final class AppModel: ObservableObject {
         }
     }
 
-    var ribbonInputs: FlowBarDock.RibbonInputs {
+    func ribbonInputs(recordingHovered: Bool = false) -> FlowBarDock.RibbonInputs {
         FlowBarDock.RibbonInputs(
             pillState: pillState, locked: dictationLocked,
             commandMode: commandMode, workingNote: workingNote,
             workingModel: workingModelName, canUndo: canUndoLastInsert || previewMode,
             canExplainGuard: lastGuardRowID != nil || previewMode, errorOffersRetry: errorOffersRetry,
-            canUndoLearning: canUndoPendingLearning || previewMode
+            canUndoLearning: canUndoPendingLearning || previewMode,
+            recordingHovered: recordingHovered,
+            meetingRecording: meetings.state == .recording
         )
+    }
+
+    var ribbonInputs: FlowBarDock.RibbonInputs {
+        ribbonInputs(recordingHovered: false)
     }
 
     /// Runs a ribbon button. Each one reuses a path that already exists.
@@ -2116,8 +2344,30 @@ final class AppModel: ObservableObject {
         case .undo: insertLast(raw: true)
         case .insertAgain: insertLast()
         case .why: openHistory(rowID: lastGuardRowID)
-        case .stop: toggleMeetingCapture()
+        case .stop: stopMeetingCapture()
+        case .openMeetings: openMeetingsFromPill()
         case .undoLearning: if canUndoPendingLearning { undoPendingLearning() }
+        }
+    }
+
+    /// Stops meeting capture directly. Used by Stop on the recording pill, so
+    /// a late click can never start or resume a meeting.
+    func stopMeetingCapture(expectedSessionID: String? = nil) {
+        guard !previewMode else { return }
+        meetings.stop(expectedSessionID: expectedSessionID)
+    }
+
+    /// Opens the Meetings window from a meeting problem pill, focuses the
+    /// affected session so Retry/Export controls are reachable, and clears any
+    /// non-recovery error once acknowledged.
+    func openMeetingsFromPill() {
+        meetingFocusSessionID = meetings.currentSession?.sessionID
+        showApp(.meetings)
+        meetings.acknowledgeErrorIfIdle()
+        if case .meetingError = pillState, meetings.state == .idle {
+            pillResetTask?.cancel()
+            pillResetTask = nil
+            pillState = .idle
         }
     }
 
