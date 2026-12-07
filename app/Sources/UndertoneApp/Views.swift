@@ -676,7 +676,33 @@ struct DictionaryView: View {
     @State private var replacementText = ""
     @State private var errorMessage: String?
 
+    /// `--dictionary-section learned` opens a preview capture scrolled down to
+    /// the end of the replacements, where the learned fixes will sit.
+    nonisolated static func previewOpensAtLearnedFixes(
+        arguments: [String] = ProcessInfo.processInfo.arguments
+    ) -> Bool {
+        guard let index = arguments.firstIndex(of: "--dictionary-section"),
+              arguments.indices.contains(index + 1) else { return false }
+        return arguments[index + 1].lowercased() == "learned"
+    }
+
     var body: some View {
+        if model.previewMode, Self.previewOpensAtLearnedFixes() {
+            ScrollViewReader { proxy in
+                form
+                    .task {
+                        try? await Task.sleep(for: .milliseconds(400))
+                        if let lastReplacement = replacements.keys.sorted().last {
+                            proxy.scrollTo(lastReplacement, anchor: .top)
+                        }
+                    }
+            }
+        } else {
+            form
+        }
+    }
+
+    private var form: some View {
         Form {
             Section("Terms · \(terms.count)") {
                 ForEach(terms, id: \.self) { term in
