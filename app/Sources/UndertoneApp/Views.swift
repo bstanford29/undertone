@@ -705,7 +705,31 @@ struct DictionaryView: View {
         Self.learnedFixes(corrections: corrections, contextCorrections: contextCorrections)
     }
 
+    /// `--dictionary-section learned` opens a preview capture scrolled down to
+    /// the learned fixes, which sit below the first screenful.
+    nonisolated static func previewOpensAtLearnedFixes(
+        arguments: [String] = ProcessInfo.processInfo.arguments
+    ) -> Bool {
+        guard let index = arguments.firstIndex(of: "--dictionary-section"),
+              arguments.indices.contains(index + 1) else { return false }
+        return arguments[index + 1].lowercased() == "learned"
+    }
+
     var body: some View {
+        ScrollViewReader { proxy in
+            form
+                .task {
+                    guard model.previewMode, Self.previewOpensAtLearnedFixes() else { return }
+                    // The rows arrive with the first load; scroll once they exist.
+                    try? await Task.sleep(for: .milliseconds(400))
+                    if let lastReplacement = replacements.keys.sorted().last {
+                        proxy.scrollTo(lastReplacement, anchor: .top)
+                    }
+                }
+        }
+    }
+
+    private var form: some View {
         Form {
             Section("Terms · \(terms.count)") {
                 ForEach(terms, id: \.self) { term in
