@@ -1396,7 +1396,9 @@ final class AppModel: ObservableObject {
             learningRecoveryPending = false
             showTransientState(.notice(Self.learningNotice(for: term)))
         } else if response.status == "already_known" {
-            return
+            // The term became known after the watcher read the dictionary. No
+            // action exists to undo a pair, so the fix waits for an Add.
+            try await proposeEdit(candidate: candidate, rowID: rowID, appBundleID: appBundleID)
         } else if response.status == "disabled" {
             try await proposeEdit(candidate: candidate, rowID: rowID, appBundleID: appBundleID)
         }

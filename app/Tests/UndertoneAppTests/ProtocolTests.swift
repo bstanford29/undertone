@@ -1019,6 +1019,53 @@ final class ProtocolTests: XCTestCase {
         )
     }
 
+    func testSplitCandidateKeepsNamesInnerPunctuationAndTheEngineFolding() {
+        // A name that starts lower case must not go to the spell checker.
+        XCTAssertEqual(
+            EditWatcher.candidate(produced: "Use my i phone today", replacement: "Use my iPhone today", knownTerms: []),
+            LearningCandidate(produced: "i phone", replacement: "iPhone", reason: "capitalized")
+        )
+        XCTAssertEqual(
+            EditWatcher.candidate(produced: "Run the kube ctl tool", replacement: "Run the kubectl tool", knownTerms: [])?.reason,
+            "unknown"
+        )
+        // Punctuation inside the span is what Undertone typed; the outer edges are trimmed.
+        XCTAssertEqual(
+            EditWatcher.candidate(produced: "Ask Jean- Luc today", replacement: "Ask Jean-Luc today", knownTerms: []),
+            LearningCandidate(produced: "Jean- Luc", replacement: "Jean-Luc", reason: "capitalized")
+        )
+        XCTAssertEqual(
+            EditWatcher.candidate(produced: "Yes, tail scale, please", replacement: "Yes, Tailscale, please", knownTerms: [])?.produced,
+            "tail scale"
+        )
+        // The engine case-folds "ß" to "ss" and counts code points.
+        XCTAssertEqual(
+            EditWatcher.candidate(produced: "Zum Gross mark gehen", replacement: "Zum Großmarkt gehen", knownTerms: []),
+            LearningCandidate(produced: "Gross mark", replacement: "Großmarkt", reason: "capitalized")
+        )
+        XCTAssertTrue(EditWatcher.isSplit("tail scale", into: "Tailscale"))
+        XCTAssertFalse(EditWatcher.isSplit("it now", into: "Now"))
+        XCTAssertEqual(EditWatcher.editDistance("superbase", "supabase"), 2)
+    }
+
+    func testRebindContinuityCoversASplitFix() {
+        XCTAssertTrue(EditWatcher.hasRebindContinuity(
+            previous: "Send it to Prea today", current: "Send it to Priya today"))
+        XCTAssertTrue(EditWatcher.hasRebindContinuity(
+            previous: "Connect over tail scale today", current: "Connect over Tailscale today"))
+        // The old words can be seen deleted before the joined word is typed.
+        XCTAssertTrue(EditWatcher.hasRebindContinuity(
+            previous: "Connect over tail scale today", current: "Connect over today"))
+        XCTAssertTrue(EditWatcher.hasRebindContinuity(
+            previous: "We use open A I daily", current: "We use OpenAI daily"))
+        XCTAssertFalse(EditWatcher.hasRebindContinuity(
+            previous: "Connect over tail scale today", current: "Connect over lunch today"))
+        XCTAssertFalse(EditWatcher.hasRebindContinuity(
+            previous: "a b one two three four c d", current: "a b c d"))
+        XCTAssertFalse(EditWatcher.hasRebindContinuity(
+            previous: "tail scale today", current: "Tailscale today"))
+    }
+
     func testCorrectionLearningNoticePolicyUsesExactSafeStatesAndCopy() {
         XCTAssertTrue(AppModel.canShowLearningNotice(for: .idle))
         XCTAssertTrue(AppModel.canShowLearningNotice(for: .notice("Saved")))

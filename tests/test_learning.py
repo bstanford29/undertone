@@ -763,6 +763,60 @@ class LearningTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 learning.propose(produced, replacement, row_id, "com.example.editor")
 
+    def test_capitals_only_fix_to_an_ordinary_word_is_never_learned_without_approval(self):
+        row_id = self._row()
+        words_file = Path(self.temporary.name) / "words"
+        words_file.write_text("it\nus\nmaco\n")
+        with patch.object(dictionary, "WORDS_PATH", words_file):
+            before = dictionary.load_dictionary()["terms"]
+            for produced, replacement in (("it", "IT"), ("us", "US")):
+                with self.assertRaises(ValueError):
+                    learning.auto_learn(produced, replacement, row_id, "com.example.editor", enabled=True)
+            self.assertEqual(dictionary.load_dictionary()["terms"], before)
+            # The inbox still offers it: the user sees the pair before it is saved.
+            self.assertIsNotNone(learning.propose("it", "IT", row_id, "com.example.editor"))
+            self.assertEqual(dictionary.load_dictionary()["terms"], before)
+            # A name is not an ordinary word because a shorter word plus an ending spells it.
+            for produced, replacement in (("nasa", "NASA"), ("Macos", "macOS")):
+                learned = learning.auto_learn(produced, replacement, row_id, "com.example.editor", enabled=True)
+                self.assertEqual(learned["status"], "learned")
+
+    def test_a_recased_fix_is_offered_after_another_spelling_was_added(self):
+        row_id = self._row()
+        first = learning.propose("Github", "GITHUB", row_id, "com.example.editor")
+        self.assertEqual(learning.act(first["id"], "add")["status"], "added")
+        self.assertIn("GITHUB", dictionary.load_dictionary()["terms"])
+
+        second = learning.propose("GITHUB", "GitHub", row_id, "com.example.editor")
+        self.assertIsNotNone(second)
+        self.assertEqual(learning.act(second["id"], "add")["status"], "added")
+        terms = dictionary.load_dictionary()["terms"]
+        self.assertIn("GitHub", terms)
+        self.assertNotIn("GITHUB", terms)
+
+    def test_the_same_fix_from_two_apps_is_one_suggestion_and_add_settles_both(self):
+        learning.add_explicit_term("Priya")
+        row_editor = self._row("com.example.editor")
+        row_chat = self._row("com.example.chat")
+        first = learning.propose("Prea", "Priya", row_editor, "com.example.editor")
+        self.assertIsNotNone(first)
+        self.assertIsNone(learning.propose("Prea", "Priya", row_chat, "com.example.chat"))
+        self.assertEqual(len(learning.list_suggestions()), 1)
+
+        # A card queued by an older build for the other app is settled too.
+        with history._connect() as db:
+            db.execute(
+                """INSERT INTO learned_suggestions
+                   (produced, replacement, row_id, app_bundle_id, created_at, reason,
+                    produced_key, replacement_key)
+                   VALUES ('Prea', 'Priya', ?, 'com.example.chat', 1.0, 'post_insert_edit', 'prea', 'priya')""",
+                (row_chat,),
+            )
+        self.assertEqual(len(learning.list_suggestions()), 2)
+        self.assertEqual(learning.act(first["id"], "add")["status"], "added")
+        self.assertEqual(learning.list_suggestions(), [])
+        self.assertEqual(dictionary.load_dictionary()["corrections"], {"Prea": "Priya"})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -383,11 +383,14 @@ def propose(
             (produced_key,),
         ).fetchone():
             return None
+        # A learned fix is global, so the same fix from another app is the same
+        # suggestion. The exact spelling counts: after "GITHUB" was added, a
+        # later fix to "GitHub" is a new suggestion.
         if db.execute(
             """SELECT 1 FROM learned_suggestions
-               WHERE produced_key = ? AND replacement_key = ? AND app_bundle_id = ?
+               WHERE produced_key = ? AND replacement = ?
                  AND status NOT IN ('ignored', 'removed')""",
-            (produced_key, replacement_key, app_bundle_id),
+            (produced_key, replacement),
         ).fetchone():
             return None
         created_at = time.time()
@@ -474,6 +477,12 @@ def act(suggestion_id: int, action: str) -> dict[str, Any]:
                 (desired, suggestion_id),
             )
         if action == "add":
+            # The same fix queued from another app is settled by this Add.
+            db.execute(
+                """UPDATE learned_suggestions SET status = 'added'
+                   WHERE produced_key = ? AND replacement = ? AND status = 'pending'""",
+                (row[8], row[2]),
+            )
             _write_journaled_dictionary_term(db, write_id, row[2])
         return {"suggestion_id": suggestion_id, "status": desired}
 
@@ -503,8 +512,14 @@ def auto_learn(
         client_token = _client_token(client_token)
     if not enabled:
         return {"status": "disabled", "term": replacement}
-    if produced.casefold() == replacement.casefold() and not _is_case_only_fix(produced, replacement):
-        raise ValueError("A learning action must change the word")
+    if produced.casefold() == replacement.casefold():
+        if not _is_case_only_fix(produced, replacement):
+            raise ValueError("A learning action must change the word")
+        if dictionary.is_common_word(replacement, inflected=False):
+            # "it" -> "IT" would recase an ordinary word in every later
+            # dictation. The app falls back to the inbox, where the user
+            # sees the pair before it is saved.
+            raise ValueError("A capitals-only fix to an ordinary word needs approval")
 
     term_key = replacement.casefold()
     with _LOCK:

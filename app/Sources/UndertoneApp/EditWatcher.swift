@@ -295,8 +295,17 @@ final class EditWatcher {
               before[before.count - suffix - 1] == after[after.count - suffix - 1] { suffix += 1 }
         // Selecting/deleting the old word can be observed before typing the
         // replacement. Preserve that gap while retaining two exact words.
-        return prefix + suffix >= 2
-            && before.count - prefix - suffix <= 1 && after.count - prefix - suffix <= 1
+        let removed = before.count - prefix - suffix
+        let added = after.count - prefix - suffix
+        guard prefix + suffix >= 2, added <= 1 else { return false }
+        if removed <= 1 { return true }
+        // A split fix joins two or three words into one. The same gap applies:
+        // the old words can be seen deleted before the joined word is typed.
+        guard removed <= 3 else { return false }
+        if added == 0 { return true }
+        let heard = before[prefix ..< (before.count - suffix)].joined(separator: " ")
+        return isSplit(heard.trimmingCharacters(in: .punctuationCharacters),
+                       into: after[prefix].trimmingCharacters(in: .punctuationCharacters))
     }
 
     nonisolated static func isolatedEditedSpan(expected: String, current: String, range: CFRange) -> String? {
@@ -317,9 +326,25 @@ final class EditWatcher {
         return String(decoding: currentUnits[start..<end], as: UTF16.self)
     }
 
+    /// Case folding close to the engine's `str.casefold()`: "ß" becomes "ss".
+    /// The engine counts code points, so the split rule here does too.
+    nonisolated static func folded(_ text: String) -> String {
+        text.uppercased().lowercased()
+    }
+
+    /// The engine's split rule (`learning._is_real_split`) without its word
+    /// list: `heard` is two or three words that join into `word`.
+    nonisolated static func isSplit(_ heard: String, into word: String) -> Bool {
+        let joined = folded(heard.filter { !$0.isWhitespace })
+        let target = folded(word)
+        guard let joinedFirst = joined.unicodeScalars.first,
+              joinedFirst == target.unicodeScalars.first else { return false }
+        return editDistance(joined, target) <= min(2, word.unicodeScalars.count / 3)
+    }
+
     nonisolated static func editDistance(_ first: String, _ second: String) -> Int {
-        let a = Array(first)
-        let b = Array(second)
+        let a = Array(first.unicodeScalars)
+        let b = Array(second.unicodeScalars)
         if a.isEmpty { return b.count }
         if b.isEmpty { return a.count }
         var previous = Array(0...b.count)
@@ -386,21 +411,21 @@ final class EditWatcher {
         let newMiddle = newClean[prefix ..< (newClean.count - suffix)]
         guard (2...3).contains(oldMiddle.count), newMiddle.count == 1,
               oldMiddle.allSatisfy({ !$0.isEmpty }),
-              let clean = newMiddle.first, let first = clean.first, clean.count > 1 else {
+              let clean = newMiddle.first, clean.count > 1 else {
             return nil
         }
-        let joined = oldMiddle.joined().lowercased()
-        let target = clean.lowercased()
-        guard let joinedFirst = joined.first, let targetFirst = target.first,
-              joinedFirst == targetFirst,
-              editDistance(joined, target) <= min(2, clean.count / 3) else {
-            return nil
-        }
-        guard !knownTerms.contains(target) else { return nil }
+        // Keep punctuation inside the span ("Jean- Luc"), so the pair matches
+        // what Undertone types the next time. Only the outer edges are trimmed.
+        let heard = oldWords[prefix ..< (oldWords.count - suffix)].joined(separator: " ")
+            .trimmingCharacters(in: .punctuationCharacters)
+        guard isSplit(heard, into: clean) else { return nil }
+        guard !knownTerms.contains(clean.lowercased()) else { return nil }
+        // A capital anywhere marks a name ("iPhone"). The spell checker knows
+        // such names, so it must not be asked whether they are misspelled.
         return LearningCandidate(
-            produced: oldMiddle.joined(separator: " "),
+            produced: heard,
             replacement: clean,
-            reason: first.isUppercase ? "capitalized" : "unknown"
+            reason: clean.contains(where: \.isUppercase) ? "capitalized" : "unknown"
         )
     }
 
