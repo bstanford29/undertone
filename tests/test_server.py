@@ -333,6 +333,35 @@ class ServerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.engine.dispatch({'op':'config.update','config':{'ollama_url':'https://example.com'}})
 
+    def test_dictionary_remove_correction_removes_one_pair_and_validates_fields(self):
+        dictionary.add_term('Priya', 'Prea')
+        dictionary.add_term('Tailscale', 'tail scale')
+        removed = self.engine.dispatch({
+            'op': 'dictionary.remove_correction',
+            'heard': 'Prea',
+            'term': 'Priya',
+        })
+        self.assertIn('Priya', removed['terms'])
+        self.assertNotIn('Prea', removed['corrections'])
+        self.assertEqual(removed['corrections'], {'tail scale': 'Tailscale'})
+
+        listed = self.engine.dispatch({'op': 'dictionary.list'})
+        self.assertIn('Priya', listed['terms'])
+        self.assertEqual(listed['corrections'], {'tail scale': 'Tailscale'})
+
+        for bad in (
+            {'op': 'dictionary.remove_correction', 'term': 'Priya'},
+            {'op': 'dictionary.remove_correction', 'heard': 'Prea'},
+            {'op': 'dictionary.remove_correction', 'heard': '', 'term': 'Priya'},
+            {'op': 'dictionary.remove_correction', 'heard': '   ', 'term': 'Priya'},
+            {'op': 'dictionary.remove_correction', 'heard': 'Prea', 'term': ''},
+            {'op': 'dictionary.remove_correction', 'heard': 'Prea', 'term': '   '},
+            {'op': 'dictionary.remove_correction', 'heard': 'x' * 201, 'term': 'Priya'},
+            {'op': 'dictionary.remove_correction', 'heard': 'Prea', 'term': 'x' * 201},
+        ):
+            with self.assertRaises(ValueError):
+                self.engine.dispatch(bad)
+
     def test_tidy_speech_setting_is_on_by_default_and_saved_as_a_boolean(self):
         self.assertIs(self.engine.dispatch({'op': 'config.get'})['config']['tidy_speech'], True)
         self.engine.dispatch({'op': 'config.update', 'config': {'tidy_speech': False}})

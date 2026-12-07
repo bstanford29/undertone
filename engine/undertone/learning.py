@@ -355,6 +355,38 @@ def remove_explicit_term(term: str) -> dict[str, Any]:
             return dictionary_data
 
 
+def remove_explicit_correction(heard: str, term: str) -> dict[str, Any]:
+    """Remove one learned pair after clearing it from any pending journaled add."""
+    heard_key = heard.strip().casefold()
+    term_key = term.strip().casefold()
+    with _LOCK:
+        with history._connect() as db:
+            _ensure_schema(db)
+            _begin_ownership_transaction(db)
+            pending = db.execute(
+                "SELECT id, term, produced FROM dictionary_writes WHERE produced IS NOT NULL"
+            ).fetchall()
+            for write_id, pending_term, pending_produced in pending:
+                if (
+                    pending_term.strip().casefold() == term_key
+                    and pending_produced.strip().casefold() == heard_key
+                ):
+                    db.execute(
+                        "UPDATE dictionary_writes SET produced = NULL WHERE id = ?",
+                        (write_id,),
+                    )
+            # Preserve the durable journal update before the separate YAML write,
+            # then serialize the removal itself with other ownership mutations.
+            _begin_ownership_transaction(db)
+            dictionary_data = dictionary.remove_correction(heard, term)
+            db.execute(
+                """UPDATE learned_suggestions SET status = 'removed'
+                   WHERE produced_key = ? AND replacement_key = ? AND status = 'added'""",
+                (heard_key, term_key),
+            )
+            return dictionary_data
+
+
 def propose(
     produced: str,
     replacement: str,

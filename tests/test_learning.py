@@ -823,6 +823,64 @@ class LearningTests(unittest.TestCase):
         self.assertEqual(learning.list_suggestions(), [])
         self.assertEqual(dictionary.load_dictionary()["corrections"], {"Prea": "Priya"})
 
+    def test_remove_explicit_correction_removes_from_either_map_and_keeps_term(self):
+        row_id = self._row()
+        direct = learning.propose("tail scale", "Tailscale", row_id, "com.example.editor")
+        contextual = learning.propose("cash", "Kash", row_id, "com.example.editor")
+        learning.act(direct["id"], "add")
+        learning.act(contextual["id"], "add")
+
+        after_direct = learning.remove_explicit_correction("Tail Scale", "tailscale")
+        self.assertIn("Tailscale", after_direct["terms"])
+        self.assertEqual(after_direct["corrections"], {})
+        self.assertEqual(after_direct["context_corrections"], {"cash": "Kash"})
+
+        after_context = learning.remove_explicit_correction("CASH", "kash")
+        self.assertIn("Kash", after_context["terms"])
+        self.assertEqual(after_context["corrections"], {})
+        self.assertEqual(after_context["context_corrections"], {})
+
+        # Removing a missing pair is a no-op and returns the dictionary unchanged.
+        unchanged = learning.remove_explicit_correction("missing", "NoSuchTerm")
+        self.assertEqual(unchanged, after_context)
+
+    def test_remove_explicit_correction_leaves_pair_for_another_term_alone(self):
+        dictionary.add_term("Priya", "Prea")
+        saved = learning.remove_explicit_correction("Prea", "Pria")
+        self.assertEqual(saved["corrections"], {"Prea": "Priya"})
+
+    def test_remove_explicit_correction_spends_approval_so_fix_can_be_offered_again(self):
+        row_id = self._row()
+        approved = learning.propose("Versel", "Vercel", row_id, "com.example.editor")
+        learning.act(approved["id"], "add")
+        self.assertIsNone(learning.propose("Versel", "Vercel", row_id, "com.example.editor"))
+
+        learning.remove_explicit_correction("Versel", "Vercel")
+        self.assertIn("Vercel", dictionary.load_dictionary()["terms"])
+        self.assertEqual(dictionary.load_dictionary()["corrections"], {})
+
+        again = learning.propose("Versel", "Vercel", row_id, "com.example.editor")
+        self.assertIsNotNone(again)
+        with self.assertRaises(ValueError):
+            learning.act(approved["id"], "add")
+
+    def test_remove_explicit_correction_clears_pair_from_pending_journal_row_only(self):
+        with history._connect() as db:
+            learning._ensure_schema(db)
+            db.execute(
+                "INSERT INTO dictionary_writes (term, created_at, produced) VALUES (?, ?, ?)",
+                ("Tailscale", 1.0, "tail scale"),
+            )
+
+        learning.remove_explicit_correction("TAIL SCALE", "tailscale")
+        learning.recover_pending_dictionary_writes()
+        saved = dictionary.load_dictionary()
+        self.assertIn("Tailscale", saved["terms"])
+        self.assertEqual(saved["corrections"], {})
+        self.assertEqual(saved["context_corrections"], {})
+        with history._connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM dictionary_writes").fetchone()[0], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

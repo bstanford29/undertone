@@ -500,7 +500,7 @@ class Engine:
             return {"config": cfg}
         if op == "dictionary.list":
             return dictionary.load_dictionary()
-        if op in {"dictionary.add", "dictionary.remove", "dictionary.replace"}:
+        if op in {"dictionary.add", "dictionary.remove", "dictionary.remove_correction", "dictionary.replace"}:
             if op == "dictionary.add":
                 term = text_field(r, "term", 200).strip()
                 if not term:
@@ -509,6 +509,14 @@ class Engine:
             if op == "dictionary.remove":
                 term = text_field(r, "term", 200)
                 return learning.remove_explicit_term(term)
+            if op == "dictionary.remove_correction":
+                heard = text_field(r, "heard", 200).strip()
+                term = text_field(r, "term", 200).strip()
+                if not heard:
+                    raise ValueError("Heard is empty")
+                if not term:
+                    raise ValueError("Term is empty")
+                return learning.remove_explicit_correction(heard, term)
             else:
                 phrase = text_field(r, "phrase", 1000).strip()
                 if not phrase:
