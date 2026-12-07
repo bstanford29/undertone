@@ -702,6 +702,127 @@ class LearningTests(unittest.TestCase):
         self.assertNotIn("Cache", saved["terms"])
         self.assertEqual(saved["context_corrections"], {"cash": "Kash"})
 
+    def test_auto_learn_split_saves_pair_and_undo_removes_it(self):
+        row_id = self._row()
+        words_file = Path(self.temporary.name) / "words"
+        words_file.write_text("into\nnow\n")
+        with patch.object(dictionary, "WORDS_PATH", words_file):
+            learned = learning.auto_learn("tail scale", "Tailscale", row_id, "com.example.editor", enabled=True)
+            self.assertEqual(learned["status"], "learned")
+            saved = dictionary.load_dictionary()
+            self.assertIn("Tailscale", saved["terms"])
+            self.assertEqual(saved["corrections"].get("tail scale"), "Tailscale")
+            self.assertEqual(saved["context_corrections"], {})
+
+            supabase = learning.auto_learn("super base", "Supabase", row_id, "com.example.editor", enabled=True)
+            self.assertEqual(supabase["status"], "learned")
+            self.assertEqual(dictionary.load_dictionary()["corrections"].get("super base"), "Supabase")
+
+            self.assertEqual(learning.undo(learned["action_id"])["status"], "removed")
+            after_undo = dictionary.load_dictionary()
+            self.assertNotIn("Tailscale", after_undo["terms"])
+            self.assertNotIn("tail scale", after_undo["corrections"])
+
+    def test_auto_learn_refuses_non_split_common_word_and_four_word_produced(self):
+        row_id = self._row()
+        words_file = Path(self.temporary.name) / "words"
+        words_file.write_text("into\nnow\n")
+        with patch.object(dictionary, "WORDS_PATH", words_file):
+            with self.assertRaises(ValueError):
+                learning.auto_learn("it now", "Now", row_id, "com.example.editor", enabled=True)
+            with self.assertRaises(ValueError):
+                learning.auto_learn("in to", "into", row_id, "com.example.editor", enabled=True)
+            with self.assertRaises(ValueError):
+                learning.auto_learn("one two three four", "Onetwothreefour", row_id, "com.example.editor", enabled=True)
+
+    def test_case_only_special_casing_learns_term_only_and_refuses_ordinary_caps(self):
+        row_id = self._row()
+        learned = learning.auto_learn("Github", "GitHub", row_id, "com.example.editor", enabled=True)
+        self.assertEqual(learned["status"], "learned")
+        saved = dictionary.load_dictionary()
+        self.assertIn("GitHub", saved["terms"])
+        self.assertEqual(saved["corrections"], {})
+        self.assertEqual(saved["context_corrections"], {})
+
+        already = learning.auto_learn("Github", "GitHub", row_id, "com.example.editor", enabled=True)
+        self.assertEqual(already["status"], "already_known")
+        self.assertEqual(dictionary.load_dictionary()["corrections"], {})
+        self.assertEqual(dictionary.load_dictionary()["context_corrections"], {})
+
+        suggestion = learning.propose("Github", "GitHub", row_id, "com.example.editor")
+        self.assertIsNotNone(suggestion)
+        self.assertEqual(learning.act(suggestion["id"], "add")["status"], "added")
+        after_add = dictionary.load_dictionary()
+        self.assertIn("GitHub", after_add["terms"])
+        self.assertEqual(after_add["corrections"], {})
+        self.assertEqual(after_add["context_corrections"], {})
+
+        for produced, replacement in (("the", "The"), ("github", "Github"), ("GitHub", "GitHub")):
+            with self.assertRaises(ValueError):
+                learning.auto_learn(produced, replacement, row_id, "com.example.editor", enabled=True)
+            with self.assertRaises(ValueError):
+                learning.propose(produced, replacement, row_id, "com.example.editor")
+
+    def test_capitals_only_fix_to_an_ordinary_word_is_never_learned_without_approval(self):
+        row_id = self._row()
+        words_file = Path(self.temporary.name) / "words"
+        words_file.write_text("it\nus\ncar\nmaco\n")
+        with patch.object(dictionary, "WORDS_PATH", words_file):
+            before = dictionary.load_dictionary()["terms"]
+            # All capitals is how emphasis looks, whatever the word: no word
+            # list can tell "STORIES" from "NASA", so each one asks first.
+            for produced, replacement in (
+                ("it", "IT"), ("us", "US"), ("cars", "CARS"),
+                ("stories", "STORIES"), ("approved", "APPROVED"), ("nasa", "NASA"),
+            ):
+                with self.assertRaises(ValueError):
+                    learning.auto_learn(produced, replacement, row_id, "com.example.editor", enabled=True)
+            self.assertEqual(dictionary.load_dictionary()["terms"], before)
+            # The inbox still offers it: the user sees the pair before it is saved.
+            for produced, replacement in (("it", "IT"), ("stories", "STORIES"), ("nasa", "NASA")):
+                self.assertIsNotNone(learning.propose(produced, replacement, row_id, "com.example.editor"))
+            self.assertEqual(dictionary.load_dictionary()["terms"], before)
+            # Mixed capitals are a name's own spelling. "maco" plus "s" does not make it ordinary.
+            for produced, replacement in (("Macos", "macOS"), ("Iphone", "iPhone")):
+                learned = learning.auto_learn(produced, replacement, row_id, "com.example.editor", enabled=True)
+                self.assertEqual(learned["status"], "learned")
+
+    def test_a_recased_fix_is_offered_after_another_spelling_was_added(self):
+        row_id = self._row()
+        first = learning.propose("Github", "GITHUB", row_id, "com.example.editor")
+        self.assertEqual(learning.act(first["id"], "add")["status"], "added")
+        self.assertIn("GITHUB", dictionary.load_dictionary()["terms"])
+
+        second = learning.propose("GITHUB", "GitHub", row_id, "com.example.editor")
+        self.assertIsNotNone(second)
+        self.assertEqual(learning.act(second["id"], "add")["status"], "added")
+        terms = dictionary.load_dictionary()["terms"]
+        self.assertIn("GitHub", terms)
+        self.assertNotIn("GITHUB", terms)
+
+    def test_the_same_fix_from_two_apps_is_one_suggestion_and_add_settles_both(self):
+        learning.add_explicit_term("Priya")
+        row_editor = self._row("com.example.editor")
+        row_chat = self._row("com.example.chat")
+        first = learning.propose("Prea", "Priya", row_editor, "com.example.editor")
+        self.assertIsNotNone(first)
+        self.assertIsNone(learning.propose("Prea", "Priya", row_chat, "com.example.chat"))
+        self.assertEqual(len(learning.list_suggestions()), 1)
+
+        # A card queued by an older build for the other app is settled too.
+        with history._connect() as db:
+            db.execute(
+                """INSERT INTO learned_suggestions
+                   (produced, replacement, row_id, app_bundle_id, created_at, reason,
+                    produced_key, replacement_key)
+                   VALUES ('Prea', 'Priya', ?, 'com.example.chat', 1.0, 'post_insert_edit', 'prea', 'priya')""",
+                (row_chat,),
+            )
+        self.assertEqual(len(learning.list_suggestions()), 2)
+        self.assertEqual(learning.act(first["id"], "add")["status"], "added")
+        self.assertEqual(learning.list_suggestions(), [])
+        self.assertEqual(dictionary.load_dictionary()["corrections"], {"Prea": "Priya"})
+
 
 if __name__ == "__main__":
     unittest.main()

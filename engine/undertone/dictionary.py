@@ -50,12 +50,13 @@ def _load_common_words(path: Path) -> frozenset[str] | None:
         return None
 
 
-def is_common_word(phrase: str) -> bool:
+def is_common_word(phrase: str, *, inflected: bool = True) -> bool:
     """True when ``phrase`` is a single common English word.
 
     Falls back to True for any single word if the system word list cannot be
     read, so ambiguous words stay in ``context_corrections`` rather than being
-    replaced blindly.
+    replaced blindly. ``inflected=False`` counts the exact word only, not a
+    word plus an ending: the list is large, and "macos" is "maco" plus "s".
     """
     parts = phrase.strip().split()
     if len(parts) != 1:
@@ -66,6 +67,8 @@ def is_common_word(phrase: str) -> bool:
     word = parts[0].lower().translate(_APOSTROPHES)
     if word in words or word in _IRREGULAR_CONTRACTIONS:
         return True
+    if not inflected:
+        return False
     for suffix in _COMMON_WORD_SUFFIXES:
         if word.endswith(suffix) and len(word) > len(suffix):
             if word[: -len(suffix)] in words:
@@ -240,6 +243,10 @@ def _put_correction(data: dict[str, Any], heard: str, term: str, *, replace: boo
     if not heard or not term:
         return
     heard_key = heard.casefold()
+    if heard_key == term.casefold():
+        # A capitals-only fix needs no pair: term casing already rewrites
+        # every casing of a known term.
+        return
     if not replace:
         for bucket in ("corrections", "context_corrections"):
             for key, value in data[bucket].items():

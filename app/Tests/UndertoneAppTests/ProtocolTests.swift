@@ -972,6 +972,106 @@ final class ProtocolTests: XCTestCase {
                        LearningCandidate(produced: "Quinn", replacement: "Qwen", reason: "already_known"))
     }
 
+    func testLearningCandidateDetectsSplitAndCapitalsOnlyFixes() {
+        XCTAssertEqual(
+            EditWatcher.candidate(
+                produced: "Connect over tail scale today",
+                replacement: "Connect over Tailscale today",
+                knownTerms: []
+            ),
+            LearningCandidate(produced: "tail scale", replacement: "Tailscale", reason: "capitalized")
+        )
+        XCTAssertEqual(
+            EditWatcher.candidate(
+                produced: "Check the super base logs",
+                replacement: "Check the Supabase logs",
+                knownTerms: []
+            ),
+            LearningCandidate(produced: "super base", replacement: "Supabase", reason: "capitalized")
+        )
+        XCTAssertNil(EditWatcher.candidate(produced: "Do it now", replacement: "Do Now", knownTerms: []))
+        XCTAssertNil(EditWatcher.candidate(produced: "Run a b c d now", replacement: "Run Abcd now", knownTerms: []))
+        XCTAssertEqual(
+            EditWatcher.candidate(
+                produced: "Push it to Github.",
+                replacement: "Push it to GitHub.",
+                knownTerms: []
+            ),
+            LearningCandidate(produced: "Github", replacement: "GitHub", reason: "capitalized")
+        )
+        XCTAssertNil(EditWatcher.candidate(produced: "quinn", replacement: "Quinn", knownTerms: []))
+        XCTAssertNil(EditWatcher.candidate(produced: "Use Quinn on Valora", replacement: "Use Qwen on Velora", knownTerms: []))
+        XCTAssertNil(EditWatcher.candidate(produced: "Use Github on Macos", replacement: "Use GitHub on macOS", knownTerms: []))
+        XCTAssertNil(
+            EditWatcher.candidate(
+                produced: "Connect over tail scale today",
+                replacement: "Connect over Tailscale today",
+                knownTerms: ["tailscale"]
+            )
+        )
+        XCTAssertEqual(
+            EditWatcher.alreadyKnownCandidate(
+                produced: "Connect over tail scale today",
+                replacement: "Connect over Tailscale today",
+                knownTerms: ["tailscale"]
+            ),
+            LearningCandidate(produced: "tail scale", replacement: "Tailscale", reason: "already_known")
+        )
+    }
+
+    func testSplitCandidateKeepsNamesInnerPunctuationAndTheEngineFolding() {
+        // A name that starts lower case must not go to the spell checker.
+        XCTAssertEqual(
+            EditWatcher.candidate(produced: "Use my i phone today", replacement: "Use my iPhone today", knownTerms: []),
+            LearningCandidate(produced: "i phone", replacement: "iPhone", reason: "capitalized")
+        )
+        XCTAssertEqual(
+            EditWatcher.candidate(produced: "Run the kube ctl tool", replacement: "Run the kubectl tool", knownTerms: [])?.reason,
+            "unknown"
+        )
+        // Punctuation inside the span is what Undertone typed; the outer edges are trimmed.
+        XCTAssertEqual(
+            EditWatcher.candidate(produced: "Ask Jean- Luc today", replacement: "Ask Jean-Luc today", knownTerms: []),
+            LearningCandidate(produced: "Jean- Luc", replacement: "Jean-Luc", reason: "capitalized")
+        )
+        XCTAssertEqual(
+            EditWatcher.candidate(produced: "Yes, tail scale, please", replacement: "Yes, Tailscale, please", knownTerms: [])?.produced,
+            "tail scale"
+        )
+        // The engine case-folds "ß" to "ss" and counts code points.
+        XCTAssertEqual(
+            EditWatcher.candidate(produced: "Zum Gross mark gehen", replacement: "Zum Großmarkt gehen", knownTerms: []),
+            LearningCandidate(produced: "Gross mark", replacement: "Großmarkt", reason: "capitalized")
+        )
+        XCTAssertTrue(EditWatcher.isSplit("tail scale", into: "Tailscale"))
+        XCTAssertFalse(EditWatcher.isSplit("it now", into: "Now"))
+        XCTAssertEqual(EditWatcher.editDistance("superbase", "supabase"), 2)
+    }
+
+    func testRebindContinuityCoversASplitFix() {
+        XCTAssertTrue(EditWatcher.hasRebindContinuity(
+            previous: "Send it to Prea today", current: "Send it to Priya today"))
+        XCTAssertTrue(EditWatcher.hasRebindContinuity(
+            previous: "Connect over tail scale today", current: "Connect over Tailscale today"))
+        // The old words can be seen deleted before the joined word is typed.
+        XCTAssertTrue(EditWatcher.hasRebindContinuity(
+            previous: "Connect over tail scale today", current: "Connect over today"))
+        XCTAssertTrue(EditWatcher.hasRebindContinuity(
+            previous: "We use open A I daily", current: "We use OpenAI daily"))
+        XCTAssertFalse(EditWatcher.hasRebindContinuity(
+            previous: "Connect over tail scale today", current: "Connect over lunch today"))
+        XCTAssertFalse(EditWatcher.hasRebindContinuity(
+            previous: "a b one two three four c d", current: "a b c d"))
+        XCTAssertFalse(EditWatcher.hasRebindContinuity(
+            previous: "tail scale today", current: "Tailscale today"))
+        // A span past the engine's 200 characters is no word fix, and is never measured.
+        let long = String(repeating: "a", count: 150)
+        XCTAssertFalse(EditWatcher.isSplit("\(long) \(long)", into: long + long))
+        XCTAssertTrue(EditWatcher.isSplit(
+            "\(String(repeating: "a", count: 90)) \(String(repeating: "a", count: 90))",
+            into: String(repeating: "a", count: 180)))
+    }
+
     func testCorrectionLearningNoticePolicyUsesExactSafeStatesAndCopy() {
         XCTAssertTrue(AppModel.canShowLearningNotice(for: .idle))
         XCTAssertTrue(AppModel.canShowLearningNotice(for: .notice("Saved")))

@@ -74,18 +74,24 @@ class WordFixEvalTests(unittest.TestCase):
                  "again": ["Push the branch to Github now.", "Push to Github."]},
                 "medium", config,
             )
+            refused = eval_word_fixes.run_case(
+                {"id": "d", "kind": "refused", "produced": "it now", "fix": "Now",
+                 "again": ["Do it now before the meeting starts.", "Do it now."]},
+                "medium", config,
+            )
         self.assertTrue(learned["noticed"])
         self.assertEqual((learned["before_long"], learned["sticks_long"], learned["no_harm"]), (False, True, True))
-        self.assertEqual((split["noticed"], split["refusal"]), (False, "Invalid produced"))
-        self.assertFalse(case_only["noticed"])
+        self.assertTrue(split["noticed"])
+        self.assertTrue(case_only["noticed"])
+        self.assertEqual((refused["noticed"], refused["refusal"]), (False, "Invalid produced"))
         self.assertEqual(dictionary.DICTIONARY_PATH, real_dictionary)
 
-        summary = eval_word_fixes.summarize([learned, split, case_only])
-        self.assertEqual(summary["all"]["noticed"], [1, 3])
-        self.assertEqual(summary["all"]["whole_loop_long"], [1, 3])
+        summary = eval_word_fixes.summarize([learned, split, case_only, refused])
+        self.assertEqual(summary["all"]["noticed"], [3, 4])
+        self.assertEqual(summary["all"]["whole_loop_long"], [1, 4])
         # The short replays never reached a model, so the short checks repeat exactly.
         self.assertEqual(learned["used_model"], ["long", "unrelated"])
-        self.assertEqual(eval_word_fixes.model_checks([learned, split, case_only]),
+        self.assertEqual(eval_word_fixes.model_checks([learned, split, case_only, refused]),
                          ["no_harm", "sticks_long", "whole_loop_long"])
 
     def test_a_fix_is_noticed_only_when_learning_says_learned_and_saves_the_word(self):

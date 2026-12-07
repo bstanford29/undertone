@@ -295,8 +295,17 @@ final class EditWatcher {
               before[before.count - suffix - 1] == after[after.count - suffix - 1] { suffix += 1 }
         // Selecting/deleting the old word can be observed before typing the
         // replacement. Preserve that gap while retaining two exact words.
-        return prefix + suffix >= 2
-            && before.count - prefix - suffix <= 1 && after.count - prefix - suffix <= 1
+        let removed = before.count - prefix - suffix
+        let added = after.count - prefix - suffix
+        guard prefix + suffix >= 2, added <= 1 else { return false }
+        if removed <= 1 { return true }
+        // A split fix joins two or three words into one. The same gap applies:
+        // the old words can be seen deleted before the joined word is typed.
+        guard removed <= 3 else { return false }
+        if added == 0 { return true }
+        let heard = before[prefix ..< (before.count - suffix)].joined(separator: " ")
+        return isSplit(heard.trimmingCharacters(in: .punctuationCharacters),
+                       into: after[prefix].trimmingCharacters(in: .punctuationCharacters))
     }
 
     nonisolated static func isolatedEditedSpan(expected: String, current: String, range: CFRange) -> String? {
@@ -317,25 +326,110 @@ final class EditWatcher {
         return String(decoding: currentUnits[start..<end], as: UTF16.self)
     }
 
+    /// Case folding close to the engine's `str.casefold()`: "ß" becomes "ss".
+    /// The engine counts code points, so the split rule here does too.
+    nonisolated static func folded(_ text: String) -> String {
+        text.uppercased().lowercased()
+    }
+
+    /// The engine's split rule (`learning._is_real_split`) without its word
+    /// list: `heard` is two or three words that join into `word`.
+    nonisolated static func isSplit(_ heard: String, into word: String) -> Bool {
+        // The engine takes phrases up to 200 characters. A longer span is no
+        // word fix, and the distance below must stay cheap on the main actor.
+        guard heard.unicodeScalars.count <= 200, word.unicodeScalars.count <= 200 else { return false }
+        let joined = folded(heard.filter { !$0.isWhitespace })
+        let target = folded(word)
+        guard let joinedFirst = joined.unicodeScalars.first,
+              joinedFirst == target.unicodeScalars.first else { return false }
+        return editDistance(joined, target) <= min(2, word.unicodeScalars.count / 3)
+    }
+
+    nonisolated static func editDistance(_ first: String, _ second: String) -> Int {
+        let a = Array(first.unicodeScalars)
+        let b = Array(second.unicodeScalars)
+        if a.isEmpty { return b.count }
+        if b.isEmpty { return a.count }
+        var previous = Array(0...b.count)
+        for (i, aChar) in a.enumerated() {
+            var current = [i + 1]
+            current.reserveCapacity(b.count + 1)
+            for (j, bChar) in b.enumerated() {
+                let cost = aChar == bChar ? 0 : 1
+                current.append(min(
+                    previous[j + 1] + 1,
+                    current[j] + 1,
+                    previous[j] + cost
+                ))
+            }
+            previous = current
+        }
+        return previous[b.count]
+    }
+
     nonisolated static func candidate(produced: String, replacement: String, knownTerms: Set<String>) -> LearningCandidate? {
         let oldWords = produced.split(whereSeparator: \.isWhitespace).map(String.init)
         let newWords = replacement.split(whereSeparator: \.isWhitespace).map(String.init)
         let oldClean = oldWords.map { $0.trimmingCharacters(in: CharacterSet.punctuationCharacters) }
         let newClean = newWords.map { $0.trimmingCharacters(in: CharacterSet.punctuationCharacters) }
-        guard oldClean.count == newClean.count else { return nil }
-        let changed = zip(oldClean, newClean).enumerated().filter { _, pair in
-            pair.0.caseInsensitiveCompare(pair.1) != .orderedSame
-        }
-        guard changed.count == 1 else { return nil }
-        for (_, pair) in changed {
+        if oldClean.count == newClean.count {
+            let changed = zip(oldClean, newClean).enumerated().filter { _, pair in
+                pair.0.caseInsensitiveCompare(pair.1) != .orderedSame
+            }
+            if changed.count == 1 {
+                for (_, pair) in changed {
+                    let oldWord = pair.0
+                    let clean = pair.1
+                    guard let first = clean.first, clean.count > 1 else { continue }
+                    let known = knownTerms.contains(clean.lowercased())
+                    guard !known else { continue }
+                    return LearningCandidate(produced: oldWord, replacement: clean, reason: first.isUppercase ? "capitalized" : "unknown")
+                }
+                return nil
+            }
+            guard changed.isEmpty else { return nil }
+            let caseChanged = zip(oldClean, newClean).filter { pair in
+                pair.0 != pair.1
+            }
+            guard caseChanged.count == 1, let pair = caseChanged.first else { return nil }
             let oldWord = pair.0
             let clean = pair.1
-            guard let first = clean.first, clean.count > 1 else { continue }
-            let known = knownTerms.contains(clean.lowercased())
-            guard !known else { continue }
-            return LearningCandidate(produced: oldWord, replacement: clean, reason: first.isUppercase ? "capitalized" : "unknown")
+            guard clean.count > 1, clean.dropFirst().contains(where: \.isUppercase) else { return nil }
+            guard !knownTerms.contains(clean.lowercased()) else { return nil }
+            return LearningCandidate(produced: oldWord, replacement: clean, reason: "capitalized")
         }
-        return nil
+        let diff = oldClean.count - newClean.count
+        guard diff == 1 || diff == 2, !newClean.isEmpty else { return nil }
+        var prefix = 0
+        while prefix < newClean.count,
+              oldClean[prefix].caseInsensitiveCompare(newClean[prefix]) == .orderedSame {
+            prefix += 1
+        }
+        var suffix = 0
+        while suffix < newClean.count - prefix,
+              oldClean[oldClean.count - suffix - 1].caseInsensitiveCompare(newClean[newClean.count - suffix - 1]) == .orderedSame {
+            suffix += 1
+        }
+        let oldMiddle = oldClean[prefix ..< (oldClean.count - suffix)]
+        let newMiddle = newClean[prefix ..< (newClean.count - suffix)]
+        guard (2...3).contains(oldMiddle.count), newMiddle.count == 1,
+              oldMiddle.allSatisfy({ !$0.isEmpty }),
+              let clean = newMiddle.first, clean.count > 1 else {
+            return nil
+        }
+        // Keep punctuation inside the span ("Jean- Luc"), so the pair matches
+        // what Undertone types the next time. Only the outer edges are trimmed.
+        let heard = oldWords[prefix ..< (oldWords.count - suffix)].joined(separator: " ")
+            .trimmingCharacters(in: .punctuationCharacters)
+        guard isSplit(heard, into: clean) else { return nil }
+        guard !knownTerms.contains(clean.lowercased()) else { return nil }
+        // A capital anywhere marks a name ("iPhone"). The spell checker knows
+        // such names, so it must not be asked whether they are misspelled.
+        return LearningCandidate(
+            produced: heard,
+            replacement: clean,
+            reason: clean.contains(where: \.isUppercase) ? "capitalized" : "unknown"
+        )
     }
 
     nonisolated static func alreadyKnownCandidate(

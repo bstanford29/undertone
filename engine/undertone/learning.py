@@ -149,6 +149,47 @@ def _single_word(value: str, name: str) -> str:
     return words[0]
 
 
+def _edit_distance(first: str, second: str) -> int:
+    if len(first) < len(second):
+        first, second = second, first
+    previous = list(range(len(second) + 1))
+    for index, char in enumerate(first, start=1):
+        current = [index]
+        for other_index, other_char in enumerate(second, start=1):
+            cost = 0 if char == other_char else 1
+            current.append(
+                min(
+                    previous[other_index] + 1,
+                    current[other_index - 1] + 1,
+                    previous[other_index - 1] + cost,
+                )
+            )
+        previous = current
+    return previous[-1]
+
+
+def _is_real_split(words: list[str], replacement: str) -> bool:
+    if not 2 <= len(words) <= 3:
+        return False
+    joined = "".join(words).casefold()
+    target = replacement.casefold()
+    if not joined or not target or joined[0] != target[0]:
+        return False
+    if _edit_distance(joined, target) > min(2, len(replacement) // 3):
+        return False
+    return not dictionary.is_common_word(replacement)
+
+
+def _is_case_only_fix(produced: str, replacement: str) -> bool:
+    return (
+        len(produced.split()) == 1
+        and len(replacement.split()) == 1
+        and produced.casefold() == replacement.casefold()
+        and produced != replacement
+        and any(char.isupper() for char in replacement[1:])
+    )
+
+
 def _suggestion(row: Any) -> dict[str, Any]:
     return {
         "id": row[0],
@@ -325,7 +366,7 @@ def propose(
     replacement = _phrase(replacement, "replacement")
     row_id = _row_id(row_id)
     app_bundle_id = _app_bundle(app_bundle_id)
-    if produced.casefold() == replacement.casefold():
+    if produced.casefold() == replacement.casefold() and not _is_case_only_fix(produced, replacement):
         raise ValueError("A suggestion must change the phrase")
     produced_key = produced.casefold()
     replacement_key = replacement.casefold()
@@ -342,11 +383,14 @@ def propose(
             (produced_key,),
         ).fetchone():
             return None
+        # A learned fix is global, so the same fix from another app is the same
+        # suggestion. The exact spelling counts: after "GITHUB" was added, a
+        # later fix to "GitHub" is a new suggestion.
         if db.execute(
             """SELECT 1 FROM learned_suggestions
-               WHERE produced_key = ? AND replacement_key = ? AND app_bundle_id = ?
+               WHERE produced_key = ? AND replacement = ?
                  AND status NOT IN ('ignored', 'removed')""",
-            (produced_key, replacement_key, app_bundle_id),
+            (produced_key, replacement),
         ).fetchone():
             return None
         created_at = time.time()
@@ -433,6 +477,12 @@ def act(suggestion_id: int, action: str) -> dict[str, Any]:
                 (desired, suggestion_id),
             )
         if action == "add":
+            # The same fix queued from another app is settled by this Add.
+            db.execute(
+                """UPDATE learned_suggestions SET status = 'added'
+                   WHERE produced_key = ? AND replacement = ? AND status = 'pending'""",
+                (row[8], row[2]),
+            )
             _write_journaled_dictionary_term(db, write_id, row[2])
         return {"suggestion_id": suggestion_id, "status": desired}
 
@@ -447,8 +497,15 @@ def auto_learn(
     client_token: str | None = None,
 ) -> dict[str, Any]:
     """Learn one accepted correction and return an action-scoped undo token."""
-    produced = _single_word(_phrase(produced, "produced"), "produced")
+    produced = _phrase(produced, "produced")
     replacement = _single_word(_phrase(replacement, "replacement"), "replacement")
+    produced_words = produced.split()
+    if len(produced_words) == 1:
+        produced = _single_word(produced, "produced")
+    elif _is_real_split(produced_words, replacement):
+        produced = " ".join(produced_words)
+    else:
+        raise ValueError("Invalid produced")
     row_id = _row_id(row_id)
     app_bundle_id = _app_bundle(app_bundle_id)
     if client_token is not None:
@@ -456,7 +513,17 @@ def auto_learn(
     if not enabled:
         return {"status": "disabled", "term": replacement}
     if produced.casefold() == replacement.casefold():
-        raise ValueError("A learning action must change the word")
+        if not _is_case_only_fix(produced, replacement):
+            raise ValueError("A learning action must change the word")
+        # "it" -> "IT" would recase an ordinary word in every later
+        # dictation. The app falls back to the inbox, where the user sees
+        # the pair before it is saved. All capitals is how emphasis looks
+        # ("STORIES"), and no word list can tell that from "NASA", so every
+        # all-capitals fix asks first. Mixed capitals are a name's own
+        # spelling ("macOS"); there only an exact dictionary word asks first,
+        # because the word list holds "maco".
+        if replacement.isupper() or dictionary.is_common_word(replacement, inflected=False):
+            raise ValueError("This capitals-only fix needs approval")
 
     term_key = replacement.casefold()
     with _LOCK:
