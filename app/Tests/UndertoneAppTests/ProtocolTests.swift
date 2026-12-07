@@ -1064,6 +1064,12 @@ final class ProtocolTests: XCTestCase {
             previous: "a b one two three four c d", current: "a b c d"))
         XCTAssertFalse(EditWatcher.hasRebindContinuity(
             previous: "tail scale today", current: "Tailscale today"))
+        // A span past the engine's 200 characters is no word fix, and is never measured.
+        let long = String(repeating: "a", count: 150)
+        XCTAssertFalse(EditWatcher.isSplit("\(long) \(long)", into: long + long))
+        XCTAssertTrue(EditWatcher.isSplit(
+            "\(String(repeating: "a", count: 90)) \(String(repeating: "a", count: 90))",
+            into: String(repeating: "a", count: 180)))
     }
 
     func testCorrectionLearningNoticePolicyUsesExactSafeStatesAndCopy() {

@@ -515,10 +515,13 @@ def auto_learn(
     if produced.casefold() == replacement.casefold():
         if not _is_case_only_fix(produced, replacement):
             raise ValueError("A learning action must change the word")
-        if dictionary.is_common_word(replacement, inflected=False):
-            # "it" -> "IT" would recase an ordinary word in every later
-            # dictation. The app falls back to the inbox, where the user
-            # sees the pair before it is saved.
+        # "it" -> "IT" would recase an ordinary word in every later
+        # dictation. The app falls back to the inbox, where the user sees
+        # the pair before it is saved. All capitals is how emphasis looks,
+        # so a word plus an ending ("CARS") counts as ordinary too. Mixed
+        # capitals are a name's own spelling ("macOS"), and only the exact
+        # word counts there, because the word list holds "maco".
+        if dictionary.is_common_word(replacement, inflected=replacement.isupper()):
             raise ValueError("A capitals-only fix to an ordinary word needs approval")
 
     term_key = replacement.casefold()

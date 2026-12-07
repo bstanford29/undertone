@@ -335,6 +335,9 @@ final class EditWatcher {
     /// The engine's split rule (`learning._is_real_split`) without its word
     /// list: `heard` is two or three words that join into `word`.
     nonisolated static func isSplit(_ heard: String, into word: String) -> Bool {
+        // The engine takes phrases up to 200 characters. A longer span is no
+        // word fix, and the distance below must stay cheap on the main actor.
+        guard heard.unicodeScalars.count <= 200, word.unicodeScalars.count <= 200 else { return false }
         let joined = folded(heard.filter { !$0.isWhitespace })
         let target = folded(word)
         guard let joinedFirst = joined.unicodeScalars.first,

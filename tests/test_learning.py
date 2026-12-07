@@ -766,10 +766,11 @@ class LearningTests(unittest.TestCase):
     def test_capitals_only_fix_to_an_ordinary_word_is_never_learned_without_approval(self):
         row_id = self._row()
         words_file = Path(self.temporary.name) / "words"
-        words_file.write_text("it\nus\nmaco\n")
+        words_file.write_text("it\nus\ncar\nmaco\n")
         with patch.object(dictionary, "WORDS_PATH", words_file):
             before = dictionary.load_dictionary()["terms"]
-            for produced, replacement in (("it", "IT"), ("us", "US")):
+            # All capitals is how emphasis looks, so a word plus an ending counts too.
+            for produced, replacement in (("it", "IT"), ("us", "US"), ("cars", "CARS")):
                 with self.assertRaises(ValueError):
                     learning.auto_learn(produced, replacement, row_id, "com.example.editor", enabled=True)
             self.assertEqual(dictionary.load_dictionary()["terms"], before)
