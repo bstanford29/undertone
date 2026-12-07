@@ -52,6 +52,14 @@ enum PreviewFixtures {
         "my work email": "avery@…",
         "sign off": "Thanks, Avery",
     ]
+    static let corrections = [
+        "Avry": "Avery",
+        "north wind": "Northwind",
+        "Olama": "Ollama",
+    ]
+    static let contextCorrections = [
+        "Cash": "Kash",
+    ]
 
     static let suggestions = [
         LearnedSuggestion(id: 1, produced: "Quinn", replacement: "Qwen", rowID: 312,
