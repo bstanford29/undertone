@@ -355,36 +355,58 @@ def remove_explicit_term(term: str) -> dict[str, Any]:
             return dictionary_data
 
 
+def _saved_pair_target(heard_key: str) -> str | None:
+    saved = dictionary.load_dictionary()
+    for bucket in ("corrections", "context_corrections"):
+        for key, value in saved[bucket].items():
+            if str(key).casefold() == heard_key:
+                return str(value)
+    return None
+
+
 def remove_explicit_correction(heard: str, term: str) -> dict[str, Any]:
-    """Remove one learned pair after clearing it from any pending journaled add."""
+    """Remove one learned pair, as the Dictionary screen showed it. The term stays."""
     heard_key = heard.strip().casefold()
-    term_key = term.strip().casefold()
+    term = term.strip()
+    term_key = term.casefold()
     with _LOCK:
         with history._connect() as db:
             _ensure_schema(db)
-            _begin_ownership_transaction(db)
-            pending = db.execute(
-                "SELECT id, term, produced FROM dictionary_writes WHERE produced IS NOT NULL"
-            ).fetchall()
-            for write_id, pending_term, pending_produced in pending:
-                if (
-                    pending_term.strip().casefold() == term_key
-                    and pending_produced.strip().casefold() == heard_key
-                ):
-                    db.execute(
-                        "UPDATE dictionary_writes SET produced = NULL WHERE id = ?",
-                        (write_id,),
-                    )
-            # Preserve the durable journal update before the separate YAML write,
-            # then serialize the removal itself with other ownership mutations.
-            _begin_ownership_transaction(db)
-            dictionary_data = dictionary.remove_correction(heard, term)
-            db.execute(
-                """UPDATE learned_suggestions SET status = 'removed'
-                   WHERE produced_key = ? AND replacement_key = ? AND status = 'added'""",
-                (heard_key, term_key),
-            )
-            return dictionary_data
+            while True:
+                # Each pass holds the writer lock. A pass that changes the
+                # database goes round again, which commits it before the
+                # dictionary file is touched: an interruption can then never
+                # bring the pair back. The pass that finds nothing left to
+                # settle removes the pair while it still holds the lock.
+                _begin_ownership_transaction(db)
+                settled = db.execute("SELECT 1 FROM dictionary_writes LIMIT 1").fetchone() is not None
+                # A pending inbox Add reaches the file first, so no journal
+                # row is left that could write the pair again later.
+                _recover_dictionary_writes(db)
+                if _saved_pair_target(heard_key) != term:
+                    # A stale row: the pair is gone, or the heard word now
+                    # points to another spelling. Nothing here is that row.
+                    return dictionary.load_dictionary()
+                # An interrupted automatic learn whose pair reached the file
+                # counts as learned. Resolving its token later must not write
+                # the pair a second time.
+                preparing = db.execute(
+                    "SELECT id, term, produced FROM learning_actions WHERE term_key = ? AND status = 'preparing'",
+                    (term_key,),
+                ).fetchall()
+                for action_id, action_term, action_produced in preparing:
+                    if action_produced.casefold() == heard_key:
+                        _activate_preparing_action(db, action_id, action_term)
+                        settled = True
+                # An inbox approval no longer stands behind the pair, and the
+                # same fix may be offered again.
+                spent = db.execute(
+                    """UPDATE learned_suggestions SET status = 'removed'
+                       WHERE produced_key = ? AND replacement_key = ? AND status = 'added'""",
+                    (heard_key, term_key),
+                )
+                if not settled and spent.rowcount == 0:
+                    return dictionary.remove_correction(heard, term)
 
 
 def propose(

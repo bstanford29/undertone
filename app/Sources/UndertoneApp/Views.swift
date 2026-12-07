@@ -672,7 +672,8 @@ struct LearnedFix: Equatable, Identifiable, Sendable {
     let term: String
     let fitsSentenceOnly: Bool
 
-    var id: String { heard.lowercased() }
+    /// The two maps can hold the same heard text, so the map is part of the identity.
+    var id: String { "\(fitsSentenceOnly ? "context" : "direct") \(heard)" }
 }
 
 struct DictionaryView: View {
@@ -716,21 +717,26 @@ struct DictionaryView: View {
     }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            form
-                .task {
-                    guard model.previewMode, Self.previewOpensAtLearnedFixes() else { return }
-                    // The rows arrive with the first load; scroll once they exist.
-                    try? await Task.sleep(for: .milliseconds(400))
-                    if let lastReplacement = replacements.keys.sorted().last {
-                        proxy.scrollTo(lastReplacement, anchor: .top)
+        if model.previewMode, Self.previewOpensAtLearnedFixes() {
+            // Only a flagged preview capture scrolls. The live screen is the form alone.
+            ScrollViewReader { proxy in
+                form
+                    .task {
+                        // The rows arrive with the first load; scroll once they exist.
+                        try? await Task.sleep(for: .milliseconds(400))
+                        if let lastReplacement = replacements.keys.sorted().last {
+                            proxy.scrollTo(lastReplacement, anchor: .top)
+                        }
                     }
-                }
+            }
+        } else {
+            form
         }
     }
 
     private var form: some View {
-        Form {
+        let learned = fixes
+        return Form {
             Section("Terms · \(terms.count)") {
                 ForEach(terms, id: \.self) { term in
                     HStack {
@@ -765,11 +771,11 @@ struct DictionaryView: View {
                         .disabled(replacementPhrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
-            Section("Learned fixes · \(fixes.count)") {
-                if fixes.isEmpty {
+            Section("Learned fixes · \(learned.count)") {
+                if learned.isEmpty {
                     Text("No learned fixes yet").foregroundStyle(.secondary)
                 }
-                ForEach(fixes) { fix in
+                ForEach(learned) { fix in
                     VStack(alignment: .leading, spacing: 2) {
                         HStack {
                             Text(fix.heard)
@@ -820,7 +826,9 @@ struct DictionaryView: View {
             await load()
             await model.refreshLearnedSuggestions()
         }
-        .onChange(of: model.learnedSuggestions.count) { _, _ in
+        // Reload when a learn, an Undo or an inbox Add changed the dictionary
+        // while this screen is open.
+        .onChange(of: model.dictionaryRevision) { _, _ in
             Task { await load() }
         }
     }
