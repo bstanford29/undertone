@@ -1,0 +1,61 @@
+# THROWAWAY branch for PR #36 screenshots, never merged. This commit has two
+# parents: the PR head ("after") and the PR base plus only the preview scroll
+# flag ("before"), so both captures open at the same place on the screen.
+# The Mac this PR was built on has no Xcode to build the preview.
+name: PR screenshots
+
+on:
+  push:
+    branches: ['pr-36-shots-*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: screenshots-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  capture:
+    name: Preview screenshots (temporary)
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    steps:
+      - name: Check out source
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build and capture base and head
+        run: |
+          set -euo pipefail
+          HEAD_SHA="$(git rev-parse HEAD^1)"
+          BEFORE_SHA="$(git rev-parse HEAD^2)"
+          mkdir -p "$RUNNER_TEMP/shots"
+          echo "before-is-base $(git rev-parse HEAD^2^) plus the preview scroll flag only" >> "$RUNNER_TEMP/shots/revisions.txt"
+          for side in before after; do
+            if [ "$side" = before ]; then rev="$BEFORE_SHA"; else rev="$HEAD_SHA"; fi
+            dir="$RUNNER_TEMP/src-$side"
+            git worktree add --detach "$dir" "$rev"
+            swift build --package-path "$dir/app" --jobs 3
+            bin="$(swift build --package-path "$dir/app" --show-bin-path)/Undertone"
+            echo "$side $rev" >> "$RUNNER_TEMP/shots/revisions.txt"
+            for look in light dark; do
+              out="$RUNNER_TEMP/shots/$side-dictionary-$look.png"
+              # The preview writes the PNG and quits on its own after 2.5 s.
+              "$bin" --preview --screen dictionary --dictionary-section learned --appearance "$look" --capture "$out" &
+              pid=$!
+              for _ in $(seq 1 40); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+              kill "$pid" 2>/dev/null || true
+              ls -la "$out"
+            done
+          done
+          shasum -a 256 "$RUNNER_TEMP"/shots/*.png
+      - name: Upload screenshots
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pr-screenshots
+          path: ${{ runner.temp }}/shots
+          retention-days: 3
