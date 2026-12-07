@@ -309,7 +309,7 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(self.engine.dispatch({
                 'op': 'learned.add', 'suggestion_id': suggestion_id,
             })['status'], 'added')
-            add_term.assert_called_once_with('Priya Vale')
+            add_term.assert_called_once_with('Priya Vale', 'Priya')
 
     def test_complete_preserves_raw_audio_and_rejects_inserted_rows(self):
         row_id = self.engine.dispatch({"op":"history.record", "raw_text":"Raw fixture words", "clean_text":"Raw fixture words", "insert_mode":"skipped", "audio_path":"/tmp/fixture.wav"})["row_id"]

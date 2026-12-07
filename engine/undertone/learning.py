@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 import threading
 import time
 from typing import Any
@@ -54,7 +55,8 @@ _DICTIONARY_WRITE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS dictionary_writes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     term TEXT NOT NULL,
-    created_at REAL NOT NULL
+    created_at REAL NOT NULL,
+    produced TEXT
 )
 """
 
@@ -64,9 +66,8 @@ def _ensure_schema(db: Any) -> None:
     db.execute(_SUPPRESSION_SCHEMA)
     db.execute(_ACTION_SCHEMA)
     db.execute(_DICTIONARY_WRITE_SCHEMA)
-    columns = {row[1] for row in db.execute("PRAGMA table_info(learning_actions)")}
-    if "client_token" not in columns:
-        db.execute("ALTER TABLE learning_actions ADD COLUMN client_token TEXT")
+    _add_column_once(db, "learning_actions", "client_token", "TEXT")
+    _add_column_once(db, "dictionary_writes", "produced", "TEXT")
     db.execute(
         "CREATE INDEX IF NOT EXISTS learning_actions_term_idx "
         "ON learning_actions(term_key, status)"
@@ -79,6 +80,22 @@ def _ensure_schema(db: Any) -> None:
         "CREATE INDEX IF NOT EXISTS learned_suggestions_pending_idx "
         "ON learned_suggestions(status, created_at DESC)"
     )
+
+
+def _has_column(db: Any, table: str, column: str) -> bool:
+    return column in {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+
+
+def _add_column_once(db: Any, table: str, column: str, declaration: str) -> None:
+    """Add a column an older store lacks. Two processes may try at the same moment."""
+    if _has_column(db, table, column):
+        return
+    try:
+        db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+    except sqlite3.OperationalError:
+        # Another process added it between the check and the change.
+        if not _has_column(db, table, column):
+            raise
 
 
 def _phrase(value: Any, name: str) -> str:
@@ -180,29 +197,56 @@ def _activate_preparing_action(db: Any, action_id: int, term: str) -> None:
 def _complete_preparing_action(db: Any, action_id: int, term: str) -> str:
     """Finish a preparing action only while its ownership is still valid."""
     row = db.execute(
-        "SELECT status FROM learning_actions WHERE id = ?",
+        "SELECT status, produced FROM learning_actions WHERE id = ?",
         (action_id,),
     ).fetchone()
     if row is None or row[0] != "preparing":
         return row[0] if row is not None else "undone"
-    if _dictionary_term(term.casefold()) is None:
-        dictionary.add_term(term)
+    _write_action_term_and_pair(term, row[1])
     _activate_preparing_action(db, action_id, term)
     return "active"
 
 
+def _write_action_term_and_pair(term: str, produced: str) -> None:
+    """Save an automatic action's term and pair in one dictionary write.
+
+    An interruption leaves both or neither, and writing them again is
+    harmless. An automatic action never replaces a pair that already sends
+    the heard word to another term: Undo could not bring that pair back.
+    """
+    dictionary.add_term(term, produced, replace_pair=False)
+
+
+def _pair_has_another_owner(db: Any, action_id: int, produced: str, term: str) -> bool:
+    """True when an inbox approval or another active action stands behind a pair."""
+    produced_key = produced.casefold()
+    term_key = term.casefold()
+    if db.execute(
+        """SELECT 1 FROM learned_suggestions
+           WHERE produced_key = ? AND replacement_key = ? AND status = 'added'""",
+        (produced_key, term_key),
+    ).fetchone():
+        return True
+    others = db.execute(
+        "SELECT produced FROM learning_actions WHERE term_key = ? AND status = 'active' AND id != ?",
+        (term_key, action_id),
+    ).fetchall()
+    return any(other.casefold() == produced_key for (other,) in others)
+
+
 def _recover_dictionary_writes(db: Any) -> None:
-    rows = db.execute("SELECT id, term FROM dictionary_writes ORDER BY id").fetchall()
-    for write_id, term in rows:
+    rows = db.execute("SELECT id, term, produced FROM dictionary_writes ORDER BY id").fetchall()
+    for write_id, term, produced in rows:
         _supersede_open_actions(db, term)
-        dictionary.add_term(term)
+        dictionary.add_term(term, produced)
         db.execute("DELETE FROM dictionary_writes WHERE id = ?", (write_id,))
 
 
-def _journal_dictionary_write(db: Any, term: str) -> int:
+def _journal_dictionary_write(db: Any, term: str, produced: str | None = None) -> int:
+    """Journal one dictionary write: a term, and the heard text when a pair goes with it."""
     cursor = db.execute(
-        "INSERT INTO dictionary_writes (term, created_at) VALUES (?, ?)",
-        (term, time.time()),
+        "INSERT INTO dictionary_writes (term, created_at, produced) VALUES (?, ?, ?)",
+        (term, time.time(), produced),
     )
     return cursor.lastrowid
 
@@ -212,13 +256,15 @@ def _write_journaled_dictionary_term(db: Any, write_id: int, term: str) -> dict[
     # ownership lock before touching YAML so an auto-learning handoff cannot
     # interleave with this explicit add.
     _begin_ownership_transaction(db)
-    row = db.execute("SELECT term FROM dictionary_writes WHERE id = ?", (write_id,)).fetchone()
+    row = db.execute("SELECT term, produced FROM dictionary_writes WHERE id = ?", (write_id,)).fetchone()
     if row is None:
+        # A removal cancelled this write. Neither the term nor its pair is saved.
         return dictionary.load_dictionary()
     # A new automatic action may have appeared after the journal commit.
     # Transfer ownership again while holding the writer lock through YAML.
     _supersede_open_actions(db, row[0])
-    dictionary_data = dictionary.add_term(row[0])
+    # The term and its pair go in one write, while the journal row still stands.
+    dictionary_data = dictionary.add_term(row[0], row[1])
     db.execute("DELETE FROM dictionary_writes WHERE id = ?", (write_id,))
     return dictionary_data
 
@@ -257,7 +303,15 @@ def remove_explicit_term(term: str) -> dict[str, Any]:
             # Preserve the durable cancellation before the separate YAML write,
             # then serialize the removal itself with other ownership mutations.
             _begin_ownership_transaction(db)
-            return dictionary.remove_term(term)
+            dictionary_data = dictionary.remove_term(term)
+            # The term's pairs went with it. An inbox approval of one of them
+            # no longer stands behind a pair that is learned again later, and
+            # the same fix may be offered again.
+            db.execute(
+                "UPDATE learned_suggestions SET status = 'removed' WHERE replacement_key = ? AND status = 'added'",
+                (term_key,),
+            )
+            return dictionary_data
 
 
 def propose(
@@ -290,7 +344,8 @@ def propose(
             return None
         if db.execute(
             """SELECT 1 FROM learned_suggestions
-               WHERE produced_key = ? AND replacement_key = ? AND app_bundle_id = ? AND status != 'ignored'""",
+               WHERE produced_key = ? AND replacement_key = ? AND app_bundle_id = ?
+                 AND status NOT IN ('ignored', 'removed')""",
             (produced_key, replacement_key, app_bundle_id),
         ).fetchone():
             return None
@@ -362,7 +417,7 @@ def act(suggestion_id: int, action: str) -> dict[str, Any]:
         # Suggestion acceptance writes its term to the dictionary here.
         if action == "add":
             _supersede_open_actions(db, row[2])
-            write_id = _journal_dictionary_write(db, row[2])
+            write_id = _journal_dictionary_write(db, row[2], row[1])
         if action == "never_ask":
             db.execute(
                 "INSERT OR IGNORE INTO learned_suppressions (produced_key, created_at) VALUES (?, ?)",
@@ -445,6 +500,7 @@ def auto_learn(
             terms = dictionary.load_dictionary()["terms"]
             existing = next((term for term in terms if term.casefold() == term_key), None)
             if existing is not None:
+                # No action is created here, so nothing could undo a pair: save none.
                 return {"status": "already_known", "term": existing}
             created_at = time.time()
             cursor = db.execute(
@@ -479,7 +535,7 @@ def lookup(client_token: str) -> dict[str, Any]:
         _begin_ownership_transaction(db)
         _recover_dictionary_writes(db)
         row = db.execute(
-            "SELECT id, term, status, created_at FROM learning_actions WHERE client_token = ?",
+            "SELECT id, term, status, created_at, produced FROM learning_actions WHERE client_token = ?",
             (client_token,),
         ).fetchone()
         if row is None:
@@ -488,6 +544,9 @@ def lookup(client_token: str) -> dict[str, Any]:
             if _dictionary_term(row[1].casefold()) is None:
                 db.execute("DELETE FROM learning_actions WHERE id = ? AND status = 'preparing'", (row[0],))
                 return {"status": "not_found", "client_token": client_token}
+            # The term reached the dictionary. Make sure its pair did too
+            # before the action counts as learned.
+            _write_action_term_and_pair(row[1], row[4])
             _activate_preparing_action(db, row[0], row[1])
             action_status = "active"
         else:
@@ -516,26 +575,33 @@ def undo(action_id: int) -> dict[str, Any]:
             db.execute("BEGIN IMMEDIATE")
             _recover_dictionary_writes(db)
             row = db.execute(
-                "SELECT id, term, term_key, status FROM learning_actions WHERE id = ?",
+                "SELECT id, produced, term, term_key, status FROM learning_actions WHERE id = ?",
                 (action_id,),
             ).fetchone()
             if row is None:
                 raise ValueError("Unknown learning action")
-            if row[3] != "active":
-                return {"status": row[3], "action_id": action_id, "term": row[1]}
-            other = db.execute(
-                "SELECT 1 FROM learning_actions WHERE term_key = ? AND status = 'active' AND id != ? LIMIT 1",
-                (row[2], action_id),
-            ).fetchone()
-            if other is not None:
+            if row[4] != "active":
+                if row[4] == "superseded" and not _pair_has_another_owner(db, action_id, row[1], row[2]):
+                    # The term now belongs to someone else, but nobody else
+                    # asked for this pair. Undo still takes it back.
+                    dictionary.remove_correction(row[1], row[2])
+                return {"status": row[4], "action_id": action_id, "term": row[2]}
+            other_rows = db.execute(
+                "SELECT produced FROM learning_actions WHERE term_key = ? AND status = 'active' AND id != ?",
+                (row[3], action_id),
+            ).fetchall()
+            if other_rows:
+                produced_key = row[1].casefold()
+                if not any(other_produced.casefold() == produced_key for (other_produced,) in other_rows):
+                    dictionary.remove_correction(row[1], row[2])
                 db.execute(
                     "UPDATE learning_actions SET status = 'undone' WHERE id = ? AND status = 'active'",
                     (action_id,),
                 )
-                return {"status": "preserved", "action_id": action_id, "term": row[1]}
-            result = dictionary.remove_unique_term(row[1])
+                return {"status": "preserved", "action_id": action_id, "term": row[2]}
+            result = dictionary.remove_unique_term(row[2], heard=row[1])
             db.execute(
                 "UPDATE learning_actions SET status = 'undone' WHERE id = ? AND status = 'active'",
                 (action_id,),
             )
-            return {"status": result, "action_id": action_id, "term": row[1]}
+            return {"status": result, "action_id": action_id, "term": row[2]}
