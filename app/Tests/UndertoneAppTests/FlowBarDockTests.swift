@@ -273,8 +273,9 @@ final class RibbonContentTests: XCTestCase {
                        [.glyph(.failure), .text("Microphone unavailable")])
     }
 
-    func testRecordingAtRestShowsOnlyTheWaveformAndRevealsClockAndStopOnHover() {
-        XCTAssertEqual(ribbon(.recording(elapsed: 12 * 60 + 4))?.pieces, [.waveform])
+    func testRecordingAtRestKeepsClockAndRevealsStopOnHover() {
+        XCTAssertEqual(ribbon(.recording(elapsed: 12 * 60 + 4))?.pieces,
+                       [.waveform, .mono("12:04", reserve: "00:00")])
         XCTAssertEqual(ribbon(.recording(elapsed: 12 * 60 + 4)) { $0.recordingHovered = true }?.pieces,
                        [.waveform, .mono("12:04", reserve: "00:00"), .button(.stop)])
     }
@@ -583,18 +584,18 @@ final class SideDockTests: XCTestCase {
                      "States with words stay horizontal ribbons")
     }
 
-    func testRecordingOnASideDockIsWaveformColumnAtRestAndRibbonOnHover() {
-        let restInputs = FlowBarDock.RibbonInputs(pillState: .recording(elapsed: 42), recordingHovered: false)
-        let column = FlowBarDock.column(for: restInputs)
-        XCTAssertEqual(column?.pieces, [.waveform])
-        XCTAssertEqual(column?.commandLabel, false)
-        XCTAssertEqual(column?.size.width, 36)
-        XCTAssertEqual(column?.capsuleLength, 12 + FlowingWaveform.blockLength + 12)
-
-        let hoverInputs = FlowBarDock.RibbonInputs(pillState: .recording(elapsed: 42), recordingHovered: true)
-        XCTAssertNil(FlowBarDock.column(for: hoverInputs), "Hovered recording opens inward as a horizontal ribbon")
-        XCTAssertEqual(FlowBarDock.ribbon(for: hoverInputs)?.pieces,
-                       [.waveform, .mono("0:42", reserve: "0:00"), .button(.stop)])
+    func testRecordingStaysHorizontalEvenOnASideDock() {
+        let rest = FlowBarDock.RibbonInputs(pillState: .recording(elapsed: 42))
+        XCTAssertNil(FlowBarDock.column(for: rest))
+        XCTAssertEqual(FlowBarDock.ribbon(for: rest)?.size, CGSize(width: 124, height: 36))
+        XCTAssertEqual(FlowBarDock.ribbon(for: rest)?.pieces, [.waveform, .mono("00:42", reserve: "00:00")])
+        let hover = FlowBarDock.RibbonInputs(pillState: .recording(elapsed: 42), recordingHovered: true)
+        XCTAssertNil(FlowBarDock.column(for: hover))
+        XCTAssertEqual(FlowBarDock.ribbon(for: hover)?.size, CGSize(width: 444, height: 86))
+        XCTAssertEqual(FlowBarDock.ribbon(for: hover)?.pieces,
+                       [.waveform, .mono("00:42", reserve: "00:00"), .button(.stop)])
+        let long = FlowBarDock.RibbonInputs(pillState: .recording(elapsed: 3600))
+        XCTAssertGreaterThan(FlowBarDock.ribbon(for: long)!.size.width, 124)
     }
 
     func testTheColumnIs36WideAndAsTallAsItsPieces() {
@@ -1332,11 +1333,6 @@ final class MeetingWaveformPillTests: XCTestCase {
         return nil
     }
 
-    private func columnShown(_ panel: PillPanelController, _ model: AppModel) -> ColumnSpec? {
-        if case .column(let column) = shownState(panel, model) { return column }
-        return nil
-    }
-
     private func toScreen(_ local: CGPoint, _ panel: PillPanelController) -> CGPoint {
         CGPoint(x: panel.panelFrameForTesting.minX + local.x, y: panel.panelFrameForTesting.minY + local.y)
     }
@@ -1439,12 +1435,125 @@ final class MeetingWaveformPillTests: XCTestCase {
         )
     }
 
-    func testMeetingWaveformLevelUsesLouderChannelScaledToDictationCurve() {
-        XCTAssertEqual(MeetingModel.waveformLevel(microphone: 0.1, system: 0.02), 0.4, accuracy: 0.0001)
-        XCTAssertEqual(MeetingModel.waveformLevel(microphone: 0.02, system: 0.15), 0.6, accuracy: 0.0001)
-        XCTAssertEqual(MeetingModel.waveformLevel(microphone: 0.5, system: 0.8), 1.0, accuracy: 0.0001)
-        XCTAssertEqual(MeetingModel.waveformLevel(microphone: 0, system: 0), 0.0, accuracy: 0.0001)
-        XCTAssertEqual(MeetingModel.waveformLevel(microphone: .nan, system: -0.2), 0.0, accuracy: 0.0001)
+    func testLevelsDistinguishSilenceFromMissingBuffersAndResetAfterGap() {
+        var levels = MeetingLevels()
+        XCTAssertFalse(levels.isCurrent(at: 2))
+        levels.append(0, at: 2)
+        XCTAssertEqual(levels.samples, [0])
+        XCTAssertTrue(levels.isCurrent(at: 2.9))
+        XCTAssertFalse(levels.isCurrent(at: 3))
+        levels.append(0.01, at: 4)
+        XCTAssertEqual(levels.samples.count, 1)
+        XCTAssertGreaterThan(levels.samples[0], 0)
+        for i in 1...60 { levels.append(1, at: 4 + Double(i) / 20) }
+        XCTAssertEqual(levels.samples, Array(repeating: 1, count: MeetingLevels.count))
+        levels.append(.nan, at: 7.1)
+        XCTAssertEqual(levels.samples.last, 0)
+    }
+
+    func testOnlyTheInputThatReceivedAudioAdvances() {
+        let clock = ManualPillClock()
+        let model = makeModel(clock: clock)
+        defer { tearDown(model, clock) }
+        startRecording(model, sessionID: "live")
+        model.meetings.receiveAudioLevel(.me, level: 0.05)
+        XCTAssertEqual(model.meetings.micHistory.samples.count, 1)
+        XCTAssertNil(model.meetings.systemHistory.lastSample)
+        model.meetings.receiveAudioLevel(.others, level: 0)
+        XCTAssertEqual(model.meetings.systemHistory.samples, [0])
+        XCTAssertEqual(model.meetings.micHistory.samples.count, 1)
+    }
+
+    func testDragFromStopCollapsesAndRemembersPositionWithoutMovingDictation() async throws {
+        let clock = ManualPillClock()
+        let model = makeModel(clock: clock)
+        let suite = "meeting-position-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { tearDown(model, clock); defaults.removePersistentDomain(forName: suite) }
+        startRecording(model, sessionID: "A")
+        model.pillEdge = .bottom
+        model.pillOffset = 0.5
+        model.meetings.syntheticStopHandlerForTesting = { XCTFail("Dragging must never stop capture") }
+        let panel = PillPanelController(model: model, screenFrameForTesting: screen, positionDefaults: defaults)
+        await drainMain()
+        let compact = panel.panelFrameForTesting
+        point(panel, at: CGPoint(x: compact.midX, y: compact.midY))
+        panel.fireOpenTimerForTesting()
+        let open = try XCTUnwrap(ribbonShown(panel, model))
+        let stop = try buttonPoint(.stop, on: open, panel, edge: .bottom)
+        point(panel, at: stop)
+        panel.simulateMouseDownForTesting(screenPoint: stop)
+        let drop = CGPoint(x: 920, y: 620)
+        panel.simulateDragForTesting(screenPoint: drop)
+        point(panel, at: drop)
+        panel.simulateMouseUpForTesting(screenPoint: drop)
+        let parked = panel.panelFrameForTesting
+        XCTAssertEqual(parked.size, compact.size)
+        XCTAssertTrue(parked.contains(drop))
+        XCTAssertFalse(panel.isHoverOpenForTesting)
+        XCTAssertEqual(panel.hoverPhaseForTesting, .closed)
+        XCTAssertEqual(model.pillEdge, .bottom)
+        XCTAssertEqual(model.pillOffset, 0.5)
+        XCTAssertEqual(model.meetings.state, .recording)
+
+        point(panel, at: .zero)
+        point(panel, at: drop)
+        panel.fireOpenTimerForTesting()
+        XCTAssertTrue(panel.isHoverOpenForTesting)
+        panel.simulateMouseDownForTesting(screenPoint: drop)
+        panel.simulateDragForTesting(screenPoint: .zero)
+        panel.simulateDockEscapeForTesting()
+        panel.simulateMouseUpForTesting(screenPoint: .zero)
+        XCTAssertEqual(panel.panelFrameForTesting, parked)
+        startRecording(model, sessionID: "B")
+        let restored = PillPanelController(model: model, screenFrameForTesting: screen, positionDefaults: defaults)
+        await drainMain()
+        XCTAssertEqual(restored.panelFrameForTesting, parked)
+    }
+
+    func testRightEdgeExpansionKeepsStopOffTheOriginalGrabPoint() async throws {
+        let clock = ManualPillClock()
+        let model = makeModel(clock: clock)
+        defer { tearDown(model, clock) }
+        startRecording(model, sessionID: "at-edge")
+        let panel = await makePanel(model, edge: .right)
+        let parked = panel.panelFrameForTesting
+        let grab = CGPoint(x: parked.midX, y: parked.midY)
+        point(panel, at: grab)
+        panel.fireOpenTimerForTesting()
+        let open = try XCTUnwrap(ribbonShown(panel, model))
+        let stop = try buttonPoint(.stop, on: open, panel, edge: .right)
+        XCTAssertGreaterThan(abs(grab.y - stop.y), MeetingPillLayout.stop.height / 2)
+        XCTAssertTrue(panel.panelFrameForTesting.contains(parked))
+        XCTAssertTrue(screen.contains(panel.panelFrameForTesting))
+    }
+
+    func testPreparingOpensBothInputsOnceAndEscapeLeavesRecordingActive() async {
+        let clock = ManualPillClock()
+        let model = makeModel(clock: clock)
+        defer { tearDown(model, clock) }
+        let panel = await makePanel(model, edge: .bottom)
+        model.meetings.setSyntheticStateForTesting(.starting)
+        await drainMain()
+        XCTAssertFalse(panel.isHoverOpenForTesting)
+        startRecording(model, sessionID: "live")
+        await drainMain()
+        XCTAssertTrue(panel.isHoverOpenForTesting)
+        panel.simulateDockEscapeForTesting()
+        await drainMain()
+        XCTAssertFalse(panel.isHoverOpenForTesting)
+        XCTAssertEqual(model.meetings.state, .recording)
+    }
+
+    func testMeetingPositionClampsInsideSmallerDisplayWithNegativeOrigin() {
+        let destination = CGRect(x: -960, y: -200, width: 960, height: 620)
+        for center in [CGPoint.zero, CGPoint(x: screen.maxX, y: screen.maxY)] {
+            let position = MeetingPillPosition(center: center, in: screen, display: 2)
+            let small = position.frame(size: CGSize(width: 144, height: 56), in: destination)
+            let large = position.frame(size: CGSize(width: 464, height: 106), in: destination)
+            XCTAssertTrue(large.contains(small))
+            XCTAssertTrue(destination.contains(large))
+        }
     }
 
     func testRestingStateNeverIdlesWhileAMeetingIsBusy() {
@@ -1596,9 +1705,9 @@ final class MeetingWaveformPillTests: XCTestCase {
         startRecording(model, sessionID: "live")
         let panel = await makePanel(model, edge: .right)
 
-        // At rest the side dock shows only the waveform, and VoiceOver still
+        // The small pill keeps the clock visible, and VoiceOver still
         // has Stop on it.
-        XCTAssertNotNil(columnShown(panel, model))
+        XCTAssertNotNil(ribbonShown(panel, model))
         XCTAssertTrue(FlowBarDock.offersStopAccessibilityAction(for: model.ribbonInputs))
 
         // Nothing below awaits: the note's save fails later on the dead socket
@@ -1720,8 +1829,8 @@ final class MeetingWaveformPillTests: XCTestCase {
 
         // The pointer enters the closed waveform, and the press comes before
         // the hover delay ends.
-        let column = try XCTUnwrap(columnShown(panel, model))
-        let press = center(FlowBarDock.columnCapsuleRect(column, edge: .right, panelSize: panel.panelFrameForTesting.size), panel)
+        let compact = try XCTUnwrap(ribbonShown(panel, model))
+        let press = center(FlowBarDock.ribbonRect(compact, edge: .right, panelSize: panel.panelFrameForTesting.size), panel)
         point(panel, at: press)
         XCTAssertEqual(panel.hoverPhaseForTesting, .opening)
         panel.simulateMouseDownForTesting(screenPoint: press)
@@ -1823,12 +1932,12 @@ final class MeetingWaveformPillTests: XCTestCase {
         startRecording(model, sessionID: "live")
 
         // Side docks, corners included: a still pointer at either end of the
-        // taller closed column stays open after the panel resizes.
+        // compact pill stays open after the panel resizes.
         for edge in [PillEdge.left, .right] {
             for offset in [0.0, 0.5, 1.0] {
                 let panel = await makePanel(model, edge: edge, offset: offset)
-                let column = try XCTUnwrap(columnShown(panel, model))
-                let capsule = FlowBarDock.columnCapsuleRect(column, edge: edge, panelSize: panel.panelFrameForTesting.size)
+                let compact = try XCTUnwrap(ribbonShown(panel, model))
+                let capsule = FlowBarDock.ribbonRect(compact, edge: edge, panelSize: panel.panelFrameForTesting.size)
                 let ends = [
                     toScreen(CGPoint(x: capsule.midX, y: capsule.maxY - 2), panel),
                     toScreen(CGPoint(x: capsule.midX, y: capsule.minY + 2), panel),
@@ -1861,15 +1970,8 @@ final class MeetingWaveformPillTests: XCTestCase {
         // All four docks: the open recording ribbon lets go in its shadow.
         for edge in PillEdge.allCases {
             let panel = await makePanel(model, edge: edge)
-            let closed: CGRect
-            switch shownState(panel, model) {
-            case .column(let column):
-                closed = FlowBarDock.columnCapsuleRect(column, edge: edge, panelSize: panel.panelFrameForTesting.size)
-            case .ribbon(let spec):
-                closed = FlowBarDock.ribbonRect(spec, edge: edge, panelSize: panel.panelFrameForTesting.size)
-            default:
-                return XCTFail("Expected the closed waveform on \(edge)")
-            }
+            let rest = try XCTUnwrap(ribbonShown(panel, model))
+            let closed = FlowBarDock.ribbonRect(rest, edge: edge, panelSize: panel.panelFrameForTesting.size)
             point(panel, at: center(closed, panel))
             panel.fireOpenTimerForTesting()
             let ribbon = try XCTUnwrap(ribbonShown(panel, model), "\(edge)")
@@ -1932,14 +2034,14 @@ final class MeetingWaveformPillTests: XCTestCase {
         let panel = await makePanel(model, edge: .left)
 
         // The mouse goes down on the closed left-dock waveform and stays there.
-        let column = try XCTUnwrap(columnShown(panel, model))
+        let compact = try XCTUnwrap(ribbonShown(panel, model))
         let restSize = panel.panelFrameForTesting.size
-        let press = center(FlowBarDock.columnCapsuleRect(column, edge: .left, panelSize: restSize), panel)
+        let press = center(FlowBarDock.ribbonRect(compact, edge: .left, panelSize: restSize), panel)
         point(panel, at: press)
         panel.simulateMouseDownForTesting(screenPoint: press)
 
         // The first chunk error arrives mid-press. The press holds the
-        // layout, so the panel keeps the narrow column size for now.
+        // layout, so the panel keeps the compact pill size for now.
         model.meetings.errorMessage = "Meeting chunk 3 retained; transcription failed. Retry to try again."
         XCTAssertEqual(model.pillState, .meetingError("Meeting audio needs retry"))
         await drainMain()
@@ -1952,7 +2054,7 @@ final class MeetingWaveformPillTests: XCTestCase {
                                      .button(.openMeetings), .button(.stop)])
         let size = panel.panelFrameForTesting.size
         XCTAssertEqual(size, FlowBarDock.panelSize(for: .ribbon(spec), edge: .left, newNote: model.newNoteAction),
-                       "The release must lay out for the error, not keep the column")
+                       "The release must lay out for the error, not keep the compact pill")
         let ribbon = FlowBarDock.ribbonRect(spec, edge: .left, panelSize: size)
         XCTAssertTrue(CGRect(origin: .zero, size: size).contains(ribbon), "The ribbon, Stop included, fits the panel")
         let stop = try buttonPoint(.stop, on: spec, panel, edge: .left)

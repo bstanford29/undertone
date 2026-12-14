@@ -71,7 +71,7 @@ enum PillPlacement {
 
     /// Keeps `frame` fully inside `bounds`, sliding it in rather than
     /// resizing it. A pill wider or taller than `bounds` is centered.
-    private static func clamp(_ frame: inout CGRect, inside bounds: CGRect) {
+    fileprivate static func clamp(_ frame: inout CGRect, inside bounds: CGRect) {
         if frame.width >= bounds.width {
             frame.origin.x = bounds.midX - frame.width / 2
         } else {
@@ -180,4 +180,27 @@ struct PillDragState: Equatable {
 
     /// The frame to animate back to when the user presses Escape.
     var cancelledFrame: CGRect { originFrame }
+}
+
+/// Recording can float anywhere. Keep its anchor separate from the dictation
+/// dock and relative to the usable display area so resolution changes are safe.
+struct MeetingPillPosition: Codable, Equatable {
+    static let key = "meetingPillPosition"
+    let display: UInt32?
+    let x: Double
+    let y: Double
+
+    init(center: CGPoint, in screen: CGRect, display: UInt32?) {
+        self.display = display
+        x = min(1, max(0, (center.x - screen.minX) / max(1, screen.width)))
+        y = min(1, max(0, (center.y - screen.minY) / max(1, screen.height)))
+    }
+
+    func frame(size: CGSize, in screen: CGRect) -> CGRect {
+        let center = CGPoint(x: screen.minX + screen.width * x, y: screen.minY + screen.height * y)
+        var frame = CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2,
+                           width: size.width, height: size.height)
+        PillPlacement.clamp(&frame, inside: screen)
+        return frame
+    }
 }

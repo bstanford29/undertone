@@ -104,6 +104,8 @@ final class MeetingModel: ObservableObject {
     @Published private(set) var transcript: [MeetingChunkRecord] = []
     @Published private(set) var pendingCount = 0
     @Published private(set) var recordingStartedAt: Date?
+    private(set) var micHistory = MeetingLevels()
+    private(set) var systemHistory = MeetingLevels()
     @Published private(set) var microphoneLevel = 0.0
     @Published private(set) var systemAudioLevel = 0.0
     @Published var errorMessage: String?
@@ -205,6 +207,8 @@ final class MeetingModel: ObservableObject {
         }
         activeLoadToken = nil
         activeCallPID = callPID
+        micHistory = MeetingLevels()
+        systemHistory = MeetingLevels()
         state = .starting
         errorMessage = nil
         recordingStartedAt = nil
@@ -270,6 +274,12 @@ final class MeetingModel: ObservableObject {
     /// renders active speech bars without touching the microphone.
     func setPreviewAudioLevels(microphone: Double, system: Double) {
         guard previewMode else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        for i in 0..<MeetingLevels.count {
+            let t = Double(i)
+            micHistory.append(microphone * pow(0.55 + 0.45 * sin(t * 1.6), 3), at: now)
+            systemHistory.append(system * pow(0.55 + 0.45 * cos(t * 1.2), 3), at: now)
+        }
         microphoneLevel = microphone.isFinite ? min(1, max(0, microphone)) : 0
         systemAudioLevel = system.isFinite ? min(1, max(0, system)) : 0
     }
@@ -279,14 +289,6 @@ final class MeetingModel: ObservableObject {
     func acknowledgeErrorIfIdle() {
         guard case .error = state, !needsRecovery else { return }
         state = .idle
-    }
-
-    /// Scales the louder of the two meeting RMS levels to match dictation's
-    /// waveform curve (`AudioRecorder.rms` multiplies linear RMS by 4).
-    nonisolated static func waveformLevel(microphone: Double, system: Double) -> Double {
-        let mic = microphone.isFinite ? max(0, microphone) : 0
-        let sys = system.isFinite ? max(0, system) : 0
-        return min(1, max(mic, sys) * 4)
     }
 
     /// Starts a new session under the title of the call that auto-stopped.
@@ -625,8 +627,12 @@ final class MeetingModel: ObservableObject {
         guard state.isBusy else { return }
         let value = level.isFinite ? min(1, max(0, level)) : 0
         switch speaker {
-        case .me: microphoneLevel = value
-        case .others: systemAudioLevel = value
+        case .me:
+            micHistory.append(value, at: ProcessInfo.processInfo.systemUptime)
+            microphoneLevel = value
+        case .others:
+            systemHistory.append(value, at: ProcessInfo.processInfo.systemUptime)
+            systemAudioLevel = value
         }
     }
 

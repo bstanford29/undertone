@@ -1735,22 +1735,6 @@ final class AppModel: ObservableObject {
         return level
     }
 
-    /// The level the pill waveform draws right now: dictation's mic level, or
-    /// the louder of the two meeting levels scaled to match dictation's curve.
-    var waveformLevel: Double {
-        switch pillState {
-        case .listening(let level):
-            return level
-        case .recording:
-            return MeetingModel.waveformLevel(
-                microphone: meetings.microphoneLevel,
-                system: meetings.systemAudioLevel
-            )
-        default:
-            return 0
-        }
-    }
-
     /// What the New note control does on the next click: stop what is
     /// running, resume what auto-stop just ended, or start something new.
     var newNoteAction: FlowBarDock.NewNoteAction {

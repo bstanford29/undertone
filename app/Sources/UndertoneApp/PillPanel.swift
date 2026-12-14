@@ -113,10 +113,21 @@ final class OverlayPanel: NSPanel {
 final class FlowBarChrome: ObservableObject {
     @Published var hovered: DockControl?
     @Published var open = false
+    @Published var compactInExpanded: CGRect?
     @Published var lifted = false
     @Published var pulse: CGFloat = 1.0
 
     var scale: CGFloat { (lifted ? 1.06 : 1.0) * pulse }
+
+    /// When the mouse leaves, the compact pill returns to its saved spot
+    /// inside the expanded window before AppKit shrinks the window itself.
+    func meetingRect(_ spec: RibbonSpec, edge: PillEdge, panelSize: CGSize) -> CGRect {
+        if let layout = spec.meeting, !layout.expanded, let compactInExpanded,
+           panelSize.width > RibbonLayout.panelSize(content: layout.size, edge: edge).width {
+            return compactInExpanded
+        }
+        return FlowBarDock.ribbonRect(spec, edge: edge, panelSize: panelSize)
+    }
 }
 
 /// The four drop zones and which one is armed.
@@ -222,9 +233,7 @@ enum FlowBarState {
             return .nudge(detected)
         default:
             let inputs = model.ribbonInputs(recordingHovered: open)
-            // Side docks stand the listening and at-rest recording capsules on
-            // end. States that carry words or hovered controls stay horizontal
-            // so text never rotates.
+            // Only dictation stands on end. The meeting timer stays horizontal.
             if !model.pillEdge.isHorizontal, let column = FlowBarDock.column(for: inputs) {
                 return .column(column)
             }
@@ -257,6 +266,13 @@ final class PillPanelController {
     private var subscriptions = Set<AnyCancellable>()
     private lazy var menuBuilder = FlowMenuBuilder { [weak self] command in self?.model.runFlowMenu(command) }
 
+    private let positionDefaults: UserDefaults?
+    private var meetingPosition: MeetingPillPosition?
+    private var recordingScreen: NSScreen?
+    private var meetingPress = false
+    private var waitForExit = false
+    private var welcome: DispatchWorkItem?
+    private var showingPreparation = false
     private var dragState: PillDragState?
     private var dragZones: [PillDropZone] = []
     private var dragScreen: NSScreen?
@@ -288,8 +304,7 @@ final class PillPanelController {
     /// The control and meeting session captured at mouse-down. Release acts
     /// only on this target, never on a layout that expanded mid-press.
     private var pressTarget: PressTarget?
-    /// Screen-coordinate footprint of the closed opening target (the side-dock
-    /// recording column or idle nub) kept alive across the open resize until
+    /// Keep the idle nub’s footprint alive across the open resize until
     /// the pointer enters the expanded controls or leaves the target.
     private var openingTargetScreenRect: CGRect?
 
@@ -306,7 +321,11 @@ final class PillPanelController {
     private static let settleDuration: TimeInterval = 0.26
     private static let liftDuration: TimeInterval = 0.12
 
-    init(model: AppModel, screenFrameForTesting: CGRect? = nil) {
+    init(model: AppModel, screenFrameForTesting: CGRect? = nil, positionDefaults: UserDefaults? = nil) {
+        self.positionDefaults = positionDefaults ?? (model.previewMode || screenFrameForTesting != nil ? nil : .standard)
+        if let data = self.positionDefaults?.data(forKey: MeetingPillPosition.key) {
+            meetingPosition = try? JSONDecoder().decode(MeetingPillPosition.self, from: data)
+        }
         self.model = model
         self.screenFrameForTesting = screenFrameForTesting
         if screenFrameForTesting != nil {
@@ -352,6 +371,8 @@ final class PillPanelController {
         let resize: () -> Void = { [weak self] in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.update() } }
         }
+        NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .sink { _ in resize() }.store(in: &subscriptions)
         model.$pillEdge.sink { _ in resize() }.store(in: &subscriptions)
         model.$pillOffset.sink { _ in resize() }.store(in: &subscriptions)
         model.$pillPersistent.sink { _ in resize() }.store(in: &subscriptions)
@@ -386,7 +407,11 @@ final class PillPanelController {
         // collapses hover state. Clock ticks within `.recording` share the same
         // hover mode so the hovered Stop ribbon stays open.
         let nextMode = Self.hoverMode(for: state)
+        let justStarted = showingPreparation && nextMode == .recording
+        showingPreparation = state == .meetingStatus(.preparing)
         if nextMode != hoverMode {
+            cancelWelcome()
+            waitForExit = false
             hoverMode = nextMode
             openingTargetScreenRect = nil
             if intent.phase != .closed || chrome.open {
@@ -397,15 +422,47 @@ final class PillPanelController {
                 removeDockEscapeMonitors()
             }
         }
-        if state == .idle { model.setPillHovered(false) }
+        if state == .idle {
+            model.setPillHovered(false)
+            recordingScreen = nil
+        }
+        // Show both sources once when capture is confirmed, not on every
+        // clock tick or on return from a temporary notice.
+        if justStarted, dragState == nil {
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.welcome = nil
+                self.syncHover()
+            }
+            welcome = work
+            applyHoverEffect(intent.pointerEntered())
+            applyHoverEffect(intent.openTimerFired())
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.1, execute: work)
+        }
         update()
+    }
+
+    private func cancelWelcome() {
+        welcome?.cancel()
+        welcome = nil
+    }
+
+    private func placementScreen() -> NSScreen? {
+        guard case .recording = model.pillState else { return dockingScreen() }
+        let screens = NSScreen.screens
+        if let id = meetingPosition?.display, let saved = screens.first(where: { $0.displayNumber == id }) {
+            return saved
+        }
+        if let recordingScreen, screens.contains(recordingScreen) { return recordingScreen }
+        recordingScreen = dockingScreen()
+        return recordingScreen
     }
 
     private func update() {
         let visibleFrame: CGRect
         if let testFrame = screenFrameForTesting {
             visibleFrame = testFrame
-        } else if let screen = dockingScreen() {
+        } else if let screen = placementScreen() {
             visibleFrame = screen.visibleFrame
         } else {
             panel.orderOut(nil)
@@ -430,9 +487,32 @@ final class PillPanelController {
     private func place(in visibleFrame: CGRect) {
         guard !isSettling, dragState == nil else { return }
         let size = FlowBarDock.panelSize(for: viewState, edge: model.pillEdge, newNote: model.newNoteAction)
-        let frame = PillPlacement.frame(
-            size: size, edge: model.pillEdge, offset: model.pillOffset, inset: 0, in: visibleFrame
-        )
+        func positioned(_ size: CGSize) -> CGRect {
+            if case .recording = model.pillState, let meetingPosition {
+                return meetingPosition.frame(size: size, in: visibleFrame)
+            }
+            return PillPlacement.frame(size: size, edge: model.pillEdge, offset: model.pillOffset,
+                                       inset: 0, in: visibleFrame)
+        }
+        var frame = positioned(size)
+        if case .ribbon(let spec) = viewState, let layout = spec.meeting, layout.expanded {
+            let edge = model.pillEdge
+            let small = MeetingPillLayout(time: layout.time, expanded: false)
+            let compact = positioned(RibbonLayout.panelSize(content: small.size, edge: edge))
+            let body = RibbonLayout.contentRect(content: small.size, edge: edge, panelSize: compact.size)
+                .offsetBy(dx: compact.minX, dy: compact.minY)
+            let controls = FlowBarDock.ribbonRect(spec, edge: edge, panelSize: size)
+            // At the right edge, open up or down so the middle of the
+            // original grab area does not turn into the Stop button.
+            if body.maxX > frame.minX + controls.minX + MeetingPillLayout.stop.minX {
+                frame.origin.y = compact.midY < visibleFrame.midY ? compact.minY : compact.maxY - size.height
+                frame.origin.y = max(visibleFrame.minY, min(frame.minY, visibleFrame.maxY - size.height))
+            }
+            // During collapse the window is still large. Animate back to
+            // the saved spot, even when a display edge forced it off center.
+            let target = body.offsetBy(dx: -frame.minX, dy: -frame.minY)
+            if chrome.compactInExpanded != target { chrome.compactInExpanded = target }
+        }
         guard frame != panel.frame else { return }
         // The panel frame snaps and the SwiftUI content animates inside it.
         panel.setFrame(frame, display: true)
@@ -462,7 +542,7 @@ final class PillPanelController {
                 edge: model.pillEdge, panelSize: panelSize
             )
         case .ribbon(let spec):
-            return FlowBarDock.ribbonRect(spec, edge: model.pillEdge, panelSize: panelSize).contains(point)
+            return chrome.meetingRect(spec, edge: model.pillEdge, panelSize: panelSize).contains(point)
         case .column(let column):
             if FlowBarDock.columnCapsuleRect(column, edge: model.pillEdge, panelSize: panelSize).contains(point) {
                 return true
@@ -476,30 +556,6 @@ final class PillPanelController {
         }
     }
 
-    /// Captures the closed control's screen rect just before the panel resizes
-    /// open so a still pointer at the edge of the closed column or nub survives
-    /// the resize without flickering.
-    private func closedOpeningTargetScreenRect() -> CGRect? {
-        switch model.pillState {
-        case .recording:
-            let localRect: CGRect
-            if !model.pillEdge.isHorizontal {
-                let column = ColumnSpec(pieces: [.waveform], commandLabel: false)
-                localRect = FlowBarDock.columnCapsuleRect(column, edge: model.pillEdge, panelSize: panel.frame.size)
-            } else {
-                let restSpec = RibbonSpec([.waveform])
-                localRect = FlowBarDock.ribbonRect(restSpec, edge: model.pillEdge, panelSize: panel.frame.size)
-            }
-            return localRect.offsetBy(dx: panel.frame.minX, dy: panel.frame.minY)
-        case .idle:
-            return panel.frame
-        default:
-            return nil
-        }
-    }
-
-    /// Re-reads the pointer after the panel resizes, since a stationary
-    /// pointer gets no tracking callback when the window grows under it.
     private func syncHover() {
         guard dragState == nil else { return }
         let mouse = mouseLocationForTesting?() ?? NSEvent.mouseLocation
@@ -515,43 +571,10 @@ final class PillPanelController {
         if case .recording = model.pillState {
             model.setNudgeHovered(false)
             model.setPillHovered(false)
-            guard let point else {
-                openingTargetScreenRect = nil
-                applyHoverEffect(intent.pointerExited())
-                return
-            }
-            if intent.isOpen {
-                let ribbonRect: CGRect
-                if case .ribbon(let spec) = viewState {
-                    ribbonRect = FlowBarDock.ribbonRect(spec, edge: model.pillEdge, panelSize: panelSize)
-                } else {
-                    ribbonRect = .zero
-                }
-                if ribbonRect.contains(point) {
-                    openingTargetScreenRect = nil
-                    applyHoverEffect(intent.pointerEntered())
-                } else if let target = openingTargetScreenRect, target.contains(screenPoint(for: point)) {
-                    applyHoverEffect(intent.pointerEntered())
-                } else {
-                    openingTargetScreenRect = nil
-                    applyHoverEffect(intent.pointerExited())
-                }
-            } else {
-                let hitRect: CGRect
-                switch viewState {
-                case .column(let column):
-                    hitRect = FlowBarDock.columnCapsuleRect(column, edge: model.pillEdge, panelSize: panelSize)
-                case .ribbon(let spec):
-                    hitRect = FlowBarDock.ribbonRect(spec, edge: model.pillEdge, panelSize: panelSize)
-                default:
-                    hitRect = .zero
-                }
-                if hitRect.contains(point) {
-                    applyHoverEffect(intent.pointerEntered())
-                } else {
-                    applyHoverEffect(intent.pointerExited())
-                }
-            }
+            let inside = point.map(isClickPoint) ?? false
+            if !inside { waitForExit = false }
+            guard !waitForExit, welcome == nil else { return }
+            applyHoverEffect(inside ? intent.pointerEntered() : intent.pointerExited())
             return
         }
         guard let point else {
@@ -666,9 +689,7 @@ final class PillPanelController {
     private func setOpen(_ open: Bool) {
         guard chrome.open != open else { return }
         if open {
-            // Capture the closed opening target before resizing the panel so a
-            // stationary pointer on the closed column or nub survives the resize.
-            openingTargetScreenRect = closedOpeningTargetScreenRect()
+            openingTargetScreenRect = model.pillState == .idle ? panel.frame : nil
             // Grow the panel first so the capsule is not clipped. `update`
             // reads the intent, which is already open, not `chrome.open`.
             update()
@@ -679,7 +700,7 @@ final class PillPanelController {
             chrome.hovered = nil
             withAnimation(closeAnimation) { chrome.open = false }
             removeDockEscapeMonitors()
-            if screenFrameForTesting != nil {
+            if !panel.isVisible {
                 update()
             } else {
                 DispatchQueue.main.asyncAfter(deadline: .now() + FlowBarMetrics.collapseDuration) {
@@ -735,6 +756,8 @@ final class PillPanelController {
     private func collapseDock() {
         // Escape mid-press cancels the press too, so letting go on a control
         // that Escape just hid does nothing.
+        cancelWelcome()
+        if hoverMode == .recording { waitForExit = true }
         cancelDrag()
         applyHoverEffect(intent.escape())
     }
@@ -752,7 +775,7 @@ final class PillPanelController {
             }
             return .nudge(detected, action)
         case .ribbon(let spec):
-            let rect = FlowBarDock.ribbonRect(spec, edge: model.pillEdge, panelSize: panelSize)
+            let rect = chrome.meetingRect(spec, edge: model.pillEdge, panelSize: panelSize)
             guard rect.contains(point) else { return nil }
             if let action = FlowBarDock.ribbonAction(at: point, spec: spec, edge: model.pillEdge, panelSize: panelSize) {
                 return .ribbonAction(action, meetingSessionID: sessionID)
@@ -774,9 +797,6 @@ final class PillPanelController {
             guard rect.contains(point) else { return nil }
             if case .listening = model.pillState {
                 return .toggleDictation
-            }
-            if case .recording = model.pillState {
-                return .openRecordingHover(meetingSessionID: sessionID)
             }
             return nil
         case .nub:
@@ -870,6 +890,8 @@ final class PillPanelController {
         applyHoverEffect(intent.cancelPendingTransition())
         cancelHoverTimers()
         let local = CGPoint(x: cursor.x - panel.frame.minX, y: cursor.y - panel.frame.minY)
+        cancelWelcome()
+        meetingPress = hoverMode == .recording
         pressTarget = resolvePressTarget(at: local)
         dragState = PillDragState(originFrame: panel.frame, cursor: cursor)
     }
@@ -879,9 +901,22 @@ final class PillPanelController {
         if !state.didMove {
             guard !PillPlacement.isClick(from: state.originCursor, to: cursor) else { return }
             state.didMove = true
-            startLift()
-            showDropZones()
-            installEscapeMonitors()
+            if meetingPress {
+                pressTarget = nil
+                _ = intent.forceClosed()
+                chrome.open = false
+                removeDockEscapeMonitors()
+                installEscapeMonitors()
+            } else {
+                startLift()
+                showDropZones()
+                installEscapeMonitors()
+            }
+        }
+        if meetingPress {
+            dragState = state
+            _ = moveMeeting(state, to: cursor)
+            return
         }
         let frame = state.frame(forCursor: cursor)
         panel.setFrame(frame, display: true)
@@ -898,16 +933,51 @@ final class PillPanelController {
         dragState = state
     }
 
+    /// Collapse under the grab point. Clamp the grab offset when the
+    /// pointer started on a part of the full controls outside the small pill.
+    private func moveMeeting(_ drag: PillDragState, to cursor: CGPoint) -> MeetingPillPosition? {
+        guard case .recording = model.pillState else { return nil }
+        let screen = screenFrameForTesting == nil
+            ? NSScreen.screens.first(where: { $0.frame.contains(cursor) }) ?? placementScreen() : nil
+        guard let visible = screenFrameForTesting ?? screen?.visibleFrame else { return nil }
+        let size = FlowBarDock.panelSize(for: viewState, edge: model.pillEdge)
+        let offsetX = min(50, max(-50, drag.originCursor.x - drag.originFrame.midX))
+        let offsetY = min(13, max(-13, drag.originCursor.y - drag.originFrame.midY))
+        let center = CGPoint(x: cursor.x - offsetX, y: cursor.y - offsetY)
+        let position = MeetingPillPosition(center: center, in: visible, display: screen?.displayNumber)
+        let frame = position.frame(size: size, in: visible)
+        panel.setFrame(frame, display: true)
+        return MeetingPillPosition(center: CGPoint(x: frame.midX, y: frame.midY),
+                                   in: visible, display: screen?.displayNumber)
+    }
+
     private func endDrag(cursor: CGPoint) {
         guard let state = dragState else { return }
         let capturedTarget = pressTarget
+        defer { meetingPress = false }
         pressTarget = nil
         dragState = nil
         teardownDrag()
         guard state.didMove else {
-            performPressTarget(capturedTarget)
+            let local = CGPoint(x: cursor.x - panel.frame.minX, y: cursor.y - panel.frame.minY)
+            if case .ribbonAction(.stop, _) = capturedTarget {
+                if resolvePressTarget(at: local) == capturedTarget { performPressTarget(capturedTarget) }
+            } else {
+                performPressTarget(capturedTarget)
+            }
             // The press held the layout still. Lay out for what the pill
             // shows now, so a state that arrived mid-press is not clipped.
+            update()
+            return
+        }
+        if meetingPress {
+            if let dropped = moveMeeting(state, to: cursor) {
+                meetingPosition = dropped
+                if let data = try? JSONEncoder().encode(dropped) {
+                    positionDefaults?.set(data, forKey: MeetingPillPosition.key)
+                }
+                waitForExit = true
+            }
             update()
             return
         }
@@ -935,6 +1005,12 @@ final class PillPanelController {
         pressTarget = nil
         panel.stopTracking()
         teardownDrag()
+        if meetingPress {
+            meetingPress = false
+            waitForExit = true
+            update()
+            return
+        }
         guard state.didMove else {
             update()
             return
@@ -973,13 +1049,17 @@ final class PillPanelController {
         beginDrag(cursor: screenPoint)
     }
 
+    func simulateDragForTesting(screenPoint: CGPoint) {
+        moveDrag(cursor: screenPoint)
+    }
+
     func simulateMouseUpForTesting(screenPoint: CGPoint) {
         endDrag(cursor: screenPoint)
     }
 
     /// Escape as the dock's key monitors deliver it.
     func simulateDockEscapeForTesting() {
-        guard intent.isOpen else { return }
+        guard intent.isOpen || dragState != nil else { return }
         collapseDock()
     }
 
@@ -1172,7 +1252,16 @@ struct FlowBarDockView: View {
             nub(panelSize: panelSize, hidden: chrome.open)
             capsule(panelSize: panelSize)
         case .ribbon(let spec):
-            ribbon(spec, panelSize: panelSize)
+            if let meeting = spec.meeting {
+                let rect = chrome.meetingRect(spec, edge: edge, panelSize: panelSize)
+                MeetingPill(layout: meeting, meetings: model.meetings)
+                    .place(rect, in: panelSize)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Recording meeting")
+                    .recordingAccessibility(for: model.ribbonInputs) { model.performRibbonAction(.stop) }
+            } else {
+                ribbon(spec, panelSize: panelSize)
+            }
         case .column(let column):
             columnView(column, panelSize: panelSize)
         case .nudge(let detected):
@@ -1349,8 +1438,7 @@ struct FlowBarDockView: View {
         .recordingAccessibility(for: model.ribbonInputs) { model.performRibbonAction(.stop) }
     }
 
-    /// The side-dock vertical capsule: listening stacks dot, waveform, and
-    /// optional lock; at-rest meeting recording runs only the waveform down.
+    /// The side-dock dictation capsule stacks dot, waveform, and optional lock.
     @ViewBuilder
     private func columnView(_ column: ColumnSpec, panelSize: CGSize) -> some View {
         let rect = FlowBarDock.columnCapsuleRect(column, edge: edge, panelSize: panelSize)
@@ -1359,7 +1447,7 @@ struct FlowBarDockView: View {
             ForEach(Array(zip(column.pieces, column.pieceFrames).enumerated()), id: \.offset) { _, item in
                 Group {
                     if item.0 == .waveform {
-                        FlowingWaveform(level: model.waveformLevel, isHorizontal: false)
+                        FlowingWaveform(level: model.listeningLevel, isHorizontal: false)
                     } else {
                         pieceView(item.0)
                     }
@@ -1392,7 +1480,7 @@ struct FlowBarDockView: View {
         case .dot:
             PulsingDot(color: FlowBarPalette.cyan, glow: true)
         case .waveform:
-            FlowingWaveform(level: model.waveformLevel)
+            FlowingWaveform(level: model.listeningLevel)
         case .glyph(let glyph):
             glyphView(glyph)
         case .spinner:
@@ -1747,5 +1835,11 @@ struct FlowingWaveform: View {
         }
         let coefficient = difference > 0 ? 0.30 : 0.14
         smoothedLevel += difference * coefficient
+    }
+}
+
+private extension NSScreen {
+    var displayNumber: UInt32? {
+        (deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
     }
 }

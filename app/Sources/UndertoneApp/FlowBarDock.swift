@@ -161,9 +161,18 @@ enum RibbonMetrics {
 /// can never disagree.
 struct RibbonSpec: Equatable, Sendable {
     let pieces: [RibbonPiece]
+    let meeting: MeetingPillLayout?
 
     init(_ pieces: [RibbonPiece]) {
         self.pieces = pieces
+        meeting = nil
+    }
+
+    init(meeting layout: MeetingPillLayout) {
+        meeting = layout
+        let time = layout.time
+        pieces = [.waveform, .mono(time, reserve: String(time.map { $0 == ":" ? ":" : "0" }))]
+            + (layout.expanded ? [.button(.stop)] : [])
     }
 
     var leadingPadding: CGFloat { RibbonMetrics.leadingPadding }
@@ -176,20 +185,19 @@ struct RibbonSpec: Equatable, Sendable {
     }
 
     var width: CGFloat {
+        if let meeting { return meeting.size.width }
         let content = pieces.map(Self.width(of:)).reduce(0, +)
         let gaps = CGFloat(max(0, pieces.count - 1)) * RibbonMetrics.gap
         return leadingPadding + content + gaps + trailingPadding
     }
 
-    var size: CGSize { CGSize(width: width, height: RibbonMetrics.height) }
-
-    /// True for the expanded recording ribbon (waveform, clock, Stop).
-    var isRecordingHover: Bool {
-        pieces.first == .waveform && pieces.contains(.button(.stop))
-    }
+    var size: CGSize { meeting?.size ?? CGSize(width: width, height: RibbonMetrics.height) }
 
     /// Each piece's frame inside a ribbon whose origin is (0, 0), left to right.
     var pieceFrames: [CGRect] {
+        if let meeting {
+            return [meeting.levels, meeting.clock] + (meeting.expanded ? [MeetingPillLayout.stop] : [])
+        }
         var x = leadingPadding
         return pieces.map { piece in
             let width = Self.width(of: piece)
@@ -252,8 +260,6 @@ struct ColumnSpec: Equatable, Sendable {
 
     static let padding: CGFloat = 12
     static let gap: CGFloat = 8
-    /// Height of the closed side-dock recording column (waveform only).
-    static let recordingCapsuleLength: CGFloat = 2 * padding + length(of: .waveform)
 
     /// How long a piece runs down the column.
     static func length(of piece: RibbonPiece) -> CGFloat {
@@ -519,8 +525,7 @@ enum FlowBarDock {
         var errorOffersRetry = false
         /// A learned word can still be undone from its notice.
         var canUndoLearning = false
-        /// True while the pointer is over the recording pill so the clock and
-        /// Stop reveal beside the waveform.
+        /// Show the two labeled meters and Stop when the recording pill expands.
         var recordingHovered = false
         /// True while a meeting is actively recording so notices and errors
         /// keep Stop reachable without waiting for them to dismiss.
@@ -575,11 +580,9 @@ enum FlowBarDock {
             if inputs.meetingRecording { pieces.append(.button(.stop)) }
             return RibbonSpec(pieces)
         case .recording(let elapsed):
-            guard inputs.recordingHovered else {
-                return RibbonSpec([.waveform])
-            }
-            let timer = timerText(elapsed)
-            return RibbonSpec([.waveform, .mono(timer, reserve: zeroed(timer)), .button(.stop)])
+            let text = timerText(elapsed)
+            let time = text.count == 4 ? "0" + text : text
+            return RibbonSpec(meeting: MeetingPillLayout(time: time, expanded: inputs.recordingHovered))
         case .meetingStatus(let status):
             return RibbonSpec([.spinner, .text(status.label)])
         case .meetingError(let message):
@@ -787,10 +790,7 @@ enum FlowBarDock {
 
     // MARK: - Side-dock column
 
-    /// The side-dock vertical capsule: 36 wide, pieces running down. Listening
-    /// stacks dot, waveform, and optional lock (with Command beside it); an
-    /// unhovered meeting recording shows only the waveform running down. On
-    /// hover, recording returns nil here so the horizontal ribbon opens inward.
+    /// Only dictation stacks vertically. Meeting controls always include text.
     static func column(for inputs: RibbonInputs) -> ColumnSpec? {
         switch inputs.pillState {
         case .listening:
@@ -798,8 +798,6 @@ enum FlowBarDock {
             pieces.append(.waveform)
             if inputs.locked { pieces.append(.glyph(.lock)) }
             return ColumnSpec(pieces: pieces, commandLabel: inputs.commandMode)
-        case .recording where !inputs.recordingHovered:
-            return ColumnSpec(pieces: [.waveform], commandLabel: false)
         default:
             return nil
         }
@@ -835,14 +833,7 @@ enum FlowBarDock {
         case .column(let column):
             return RibbonLayout.panelSize(content: column.size, edge: edge)
         case .ribbon(let spec):
-            var size = RibbonLayout.panelSize(content: spec.size, edge: edge)
-            if !edge.isHorizontal, spec.isRecordingHover {
-                // Keep the side-dock recording panel as tall as the closed
-                // waveform column so the panel frame never shrinks or shifts
-                // vertically near a corner when hover opens.
-                size.height = max(size.height, ColumnSpec.recordingCapsuleLength + 2 * FlowBarMetrics.shadowSlack)
-            }
-            return size
+            return RibbonLayout.panelSize(content: spec.size, edge: edge)
         case .nudge:
             return RibbonLayout.panelSize(content: cardSize, edge: edge)
         }
