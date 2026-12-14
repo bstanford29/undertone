@@ -1511,21 +1511,89 @@ final class MeetingWaveformPillTests: XCTestCase {
         XCTAssertEqual(restored.panelFrameForTesting, parked)
     }
 
-    func testRightEdgeExpansionKeepsStopOffTheOriginalGrabPoint() async throws {
+    func testOpeningAtAnyCornerProtectsTheEntireGrabAreaUntilThePointerLeaves() async throws {
+        for edge in [PillEdge.left, .right] {
+            for offset in [0.0, 0.5, 1.0] {
+                let clock = ManualPillClock()
+                let model = makeModel(clock: clock)
+                defer { tearDown(model, clock) }
+                var stops = 0
+                model.meetings.syntheticStopHandlerForTesting = { stops += 1 }
+                startRecording(model, sessionID: "at-edge")
+                let panel = await makePanel(model, edge: edge, offset: offset)
+                let parked = panel.panelFrameForTesting
+                let spec = try XCTUnwrap(ribbonShown(panel, model))
+                let body = FlowBarDock.ribbonRect(spec, edge: edge, panelSize: parked.size)
+                    .offsetBy(dx: parked.minX, dy: parked.minY)
+                point(panel, at: CGPoint(x: body.midX, y: body.midY))
+                panel.fireOpenTimerForTesting()
+                let open = try XCTUnwrap(ribbonShown(panel, model))
+                let stop = try buttonPoint(.stop, on: open, panel, edge: edge)
+                XCTAssertTrue(panel.panelFrameForTesting.contains(parked))
+                XCTAssertTrue(screen.contains(panel.panelFrameForTesting))
+
+                // Try every corner, both edges, and the actual overlap with
+                // Stop. A press anywhere on the old pill can still start a drag.
+                let button = MeetingPillLayout.stop
+                let overlap = body.intersection(CGRect(x: stop.x - button.width / 2, y: stop.y - button.height / 2,
+                                                       width: button.width, height: button.height))
+                if edge == .right { XCTAssertFalse(overlap.isNull) }
+                if !overlap.isNull {
+                    let grab = CGPoint(x: overlap.midX, y: overlap.midY)
+                    point(panel, at: grab)
+                    click(panel, at: grab)
+                    XCTAssertEqual(stops, 0, "Hovering must not turn a grab into Stop")
+                }
+                for x in [body.minX + 1, body.midX, body.maxX - 1] {
+                    for y in [body.minY + 1, body.midY, body.maxY - 1] {
+                        let grab = CGPoint(x: x, y: y)
+                        point(panel, at: grab)
+                        click(panel, at: grab)
+                    }
+                }
+                XCTAssertEqual(stops, 0)
+                XCTAssertEqual(model.meetings.state, .recording)
+                point(panel, at: stop)
+                let deliberate = overlap.isNull ? stop : CGPoint(x: overlap.midX, y: overlap.midY)
+                point(panel, at: deliberate)
+                click(panel, at: deliberate)
+                XCTAssertEqual(stops, 1, "All of Stop works after leaving the old footprint")
+            }
+        }
+    }
+
+    func testCallDetectedDuringMeetingErrorReturnsAfterRecoveryOnlyIfStillPresent() {
+        for stillPresent in [true, false] {
+            let clock = ManualPillClock()
+            let model = makeModel(clock: clock)
+            defer { tearDown(model, clock) }
+            model.detectCallsEnabled = true
+            model.pillPersistent = true
+            model.meetings.setSyntheticStateForTesting(.error("Capture failed"), session: session("failed"),
+                                                        updateSession: true)
+            let call = PreviewFixtures.detectedMeeting
+            model.detectedMeeting = call
+            guard case .meetingError = model.pillState else { return XCTFail("Keep recovery visible") }
+            if !stillPresent { model.detectedMeeting = nil }
+            model.meetings.setSyntheticStateForTesting(.summarizing)
+            model.meetings.setSyntheticStateForTesting(.idle, session: session("failed", status: "ended"),
+                                                        updateSession: true)
+            XCTAssertEqual(model.pillState, stillPresent ? .meetingDetected(call) : .idle)
+        }
+    }
+
+    func testOpeningAMessageOnlyErrorRestoresTheWaitingCall() {
         let clock = ManualPillClock()
         let model = makeModel(clock: clock)
         defer { tearDown(model, clock) }
-        startRecording(model, sessionID: "at-edge")
-        let panel = await makePanel(model, edge: .right)
-        let parked = panel.panelFrameForTesting
-        let grab = CGPoint(x: parked.midX, y: parked.midY)
-        point(panel, at: grab)
-        panel.fireOpenTimerForTesting()
-        let open = try XCTUnwrap(ribbonShown(panel, model))
-        let stop = try buttonPoint(.stop, on: open, panel, edge: .right)
-        XCTAssertGreaterThan(abs(grab.y - stop.y), MeetingPillLayout.stop.height / 2)
-        XCTAssertTrue(panel.panelFrameForTesting.contains(parked))
-        XCTAssertTrue(screen.contains(panel.panelFrameForTesting))
+        model.detectCallsEnabled = true
+        model.pillPersistent = true
+        model.meetings.errorMessage = "Microphone unavailable"
+        let call = PreviewFixtures.detectedMeeting
+        model.detectedMeeting = call
+        guard case .meetingError = model.pillState else { return XCTFail("Keep the error visible") }
+        model.openMeetingsFromPill()
+        XCTAssertEqual(model.pillState, .meetingDetected(call))
     }
 
     func testPreparingOpensBothInputsOnceAndEscapeLeavesRecordingActive() async {
@@ -1543,6 +1611,12 @@ final class MeetingWaveformPillTests: XCTestCase {
         await drainMain()
         XCTAssertFalse(panel.isHoverOpenForTesting)
         XCTAssertEqual(model.meetings.state, .recording)
+
+        // Escape happened away from the pill. A direct re-entry should work.
+        let frame = panel.panelFrameForTesting
+        point(panel, at: CGPoint(x: frame.midX, y: frame.midY))
+        panel.fireOpenTimerForTesting()
+        XCTAssertTrue(panel.isHoverOpenForTesting)
     }
 
     func testMeetingPositionClampsInsideSmallerDisplayWithNegativeOrigin() {

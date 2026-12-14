@@ -351,6 +351,7 @@ final class AppModel: ObservableObject {
     }
 
     nonisolated static func shouldDeferMeetingNudge(for state: PillState, pendingLearningTerm: String?) -> Bool {
+        if case .meetingError = state { return true }
         if preservesDeferredMeetingNudge(state) { return true }
         guard let pendingLearningTerm else { return false }
         return isLearningNotice(state, term: pendingLearningTerm)
@@ -480,9 +481,6 @@ final class AppModel: ObservableObject {
             default: break
             }
         }
-        detectionObservation = $detectedMeeting.sink { [weak self] detected in
-            MainActor.assumeIsolated { self?.detectionChanged(detected) }
-        }
         bindMeetingObservations()
         refreshPermissionsAndHotkey()
         if accessibilityUnavailable { statusText = "Accessibility permission required" }
@@ -526,6 +524,9 @@ final class AppModel: ObservableObject {
     /// Subscribes the pill lifecycle to `MeetingModel`'s published state and
     /// error streams. Called from `start()` and directly by synthetic tests.
     func bindMeetingObservations() {
+        detectionObservation = $detectedMeeting.sink { [weak self] detected in
+            MainActor.assumeIsolated { self?.detectionChanged(detected) }
+        }
         meetingStateObservation = meetings.$state.sink { [weak self] state in
             MainActor.assumeIsolated { self?.meetingStateChanged(state) }
         }
@@ -1876,10 +1877,10 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func cancelNudge() {
+    private func cancelNudge(preservingDeferredCall: Bool = false) {
         nudgeTask?.cancel()
         nudgeTask = nil
-        clearDeferredMeetingNudge()
+        if !preservingDeferredCall { clearDeferredMeetingNudge() }
         nudgeHovered = false
         nudgeFraction = 1
         if case .meetingDetected = pillState {
@@ -1985,10 +1986,11 @@ final class AppModel: ObservableObject {
         Self.restingPillState(for: meetings.state, recordingStartedAt: meetings.recordingStartedAt, now: now)
     }
 
-    private func beginMeetingPillLifecycle() {
-        cancelNudge()
+    private func beginMeetingPillLifecycle(preservingDeferredCall: Bool = false) {
+        // Export can pass through summarizing or another error before a
+        // failed meeting clears. Keep a new call waiting through recovery.
+        cancelNudge(preservingDeferredCall: preservingDeferredCall)
         clearPendingLearningUnlessRecovering()
-        clearDeferredMeetingNudge()
         meetingElapsedTask?.cancel()
         meetingElapsedTask = nil
         pillResetTask?.cancel()
@@ -2016,6 +2018,8 @@ final class AppModel: ObservableObject {
             if Self.isMeetingPillState(pillState) {
                 pillState = .idle
                 showPendingLearningRecoveryIfSafe()
+                // Published state arrives before meetings.state changes.
+                showDeferredMeetingIfSafe(meetingState: state)
             }
         case .starting:
             beginMeetingPillLifecycle()
@@ -2048,10 +2052,10 @@ final class AppModel: ObservableObject {
                 meetingElapsedTask = nil
                 return
             }
-            beginMeetingPillLifecycle()
+            beginMeetingPillLifecycle(preservingDeferredCall: true)
             pillState = .meetingStatus(.writingNotes)
         case .error(let message):
-            beginMeetingPillLifecycle()
+            beginMeetingPillLifecycle(preservingDeferredCall: true)
             pillState = .meetingError(Self.meetingProblemMessage(from: message))
         }
     }
@@ -2270,7 +2274,6 @@ final class AppModel: ObservableObject {
                 do { try await sleep(.milliseconds(150)) } catch { return }
             }
             guard let self, self.pillState == expected else { return }
-            let deferredMeeting = self.deferredMeetingNudge
             self.pillState = self.restPillState()
             if case .notice = expected, !self.learningRecoveryPending {
                 self.pendingLearningActionID = nil
@@ -2278,22 +2281,22 @@ final class AppModel: ObservableObject {
             }
             self.pillResetTask = nil
             self.showPendingLearningRecoveryIfSafe()
-            guard self.pillState == .idle else { return }
-            guard let deferredMeeting,
-                  Self.shouldShowDeferredMeetingNudge(
-                current: self.detectedMeeting,
-                deferred: deferredMeeting,
-                enabled: self.detectCallsEnabled,
-                persistent: self.pillPersistent,
-                ignored: self.meetings.isIgnored(self.detectedMeeting),
-                busy: self.meetings.state.isBusy,
-                pillIsIdle: self.pillState == .idle
-            ) else {
-                self.deferredMeetingNudge = nil
-                return
-            }
-            self.showNudge(deferredMeeting)
+            self.showDeferredMeetingIfSafe(meetingState: self.meetings.state)
         }
+    }
+
+    private func showDeferredMeetingIfSafe(meetingState: MeetingModel.State) {
+        guard pillState == .idle, let deferredMeetingNudge else { return }
+        guard Self.shouldShowDeferredMeetingNudge(
+            current: detectedMeeting, deferred: deferredMeetingNudge,
+            enabled: detectCallsEnabled, persistent: pillPersistent,
+            ignored: meetings.isIgnored(detectedMeeting), busy: meetingState.isBusy,
+            pillIsIdle: true
+        ) else {
+            clearDeferredMeetingNudge()
+            return
+        }
+        showNudge(deferredMeetingNudge)
     }
 
     // MARK: - Ribbon
@@ -2365,6 +2368,7 @@ final class AppModel: ObservableObject {
             pillResetTask?.cancel()
             pillResetTask = nil
             pillState = .idle
+            showDeferredMeetingIfSafe(meetingState: meetings.state)
         }
     }
 

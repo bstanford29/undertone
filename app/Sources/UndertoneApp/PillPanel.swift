@@ -304,18 +304,18 @@ final class PillPanelController {
     /// The control and meeting session captured at mouse-down. Release acts
     /// only on this target, never on a layout that expanded mid-press.
     private var pressTarget: PressTarget?
-    /// Keep the idle nub’s footprint alive across the open resize until
-    /// the pointer enters the expanded controls or leaves the target.
+    /// Keep the original target stable through expansion. On a meeting
+    /// pill, Stop cannot take over this area until the pointer leaves it.
     private var openingTargetScreenRect: CGRect?
 
     /// Test seams. A test screen frame keeps the panel off the real screen.
     private let screenFrameForTesting: CGRect?
     var mouseLocationForTesting: (() -> CGPoint)?
     var panelFrameForTesting: NSRect { panel.frame }
-    var isPanelVisibleForTesting: Bool { panel.isVisible }
     var isHoverOpenForTesting: Bool { intent.isOpen }
     var hoverPhaseForTesting: DockHoverIntent.Phase { intent.phase }
     var hoveredControlForTesting: DockControl? { chrome.hovered }
+    /// The standalone native capture harness records only this view.
     var contentViewForTesting: NSView { tracking }
 
     private static let settleDuration: TimeInterval = 0.26
@@ -556,9 +556,11 @@ final class PillPanelController {
         }
     }
 
+    private var mousePosition: CGPoint { mouseLocationForTesting?() ?? NSEvent.mouseLocation }
+
     private func syncHover() {
         guard dragState == nil else { return }
-        let mouse = mouseLocationForTesting?() ?? NSEvent.mouseLocation
+        let mouse = mousePosition
         guard panel.frame.contains(mouse) else {
             pointerMoved(to: nil)
             return
@@ -571,6 +573,10 @@ final class PillPanelController {
         if case .recording = model.pillState {
             model.setNudgeHovered(false)
             model.setPillHovered(false)
+            // Resizing can trigger a tracking-area exit under a stationary mouse.
+            if let target = openingTargetScreenRect, !target.contains(mousePosition) {
+                openingTargetScreenRect = nil
+            }
             let inside = point.map(isClickPoint) ?? false
             if !inside { waitForExit = false }
             guard !waitForExit, welcome == nil else { return }
@@ -689,7 +695,13 @@ final class PillPanelController {
     private func setOpen(_ open: Bool) {
         guard chrome.open != open else { return }
         if open {
-            openingTargetScreenRect = model.pillState == .idle ? panel.frame : nil
+            if case .recording = model.pillState, welcome == nil,
+               let small = FlowBarDock.ribbon(for: model.ribbonInputs(recordingHovered: false)) {
+                let body = chrome.meetingRect(small, edge: model.pillEdge, panelSize: panelSize)
+                openingTargetScreenRect = body.offsetBy(dx: panel.frame.minX, dy: panel.frame.minY)
+            } else {
+                openingTargetScreenRect = model.pillState == .idle ? panel.frame : nil
+            }
             // Grow the panel first so the capsule is not clipped. `update`
             // reads the intent, which is already open, not `chrome.open`.
             update()
@@ -757,7 +769,7 @@ final class PillPanelController {
         // Escape mid-press cancels the press too, so letting go on a control
         // that Escape just hid does nothing.
         cancelWelcome()
-        if hoverMode == .recording { waitForExit = true }
+        if hoverMode == .recording { waitForExit = panel.frame.contains(mousePosition) }
         cancelDrag()
         applyHoverEffect(intent.escape())
     }
@@ -778,6 +790,10 @@ final class PillPanelController {
             let rect = chrome.meetingRect(spec, edge: model.pillEdge, panelSize: panelSize)
             guard rect.contains(point) else { return nil }
             if let action = FlowBarDock.ribbonAction(at: point, spec: spec, edge: model.pillEdge, panelSize: panelSize) {
+                if action == .stop, spec.meeting != nil,
+                   openingTargetScreenRect?.contains(screenPoint(for: point)) == true {
+                    return nil
+                }
                 return .ribbonAction(action, meetingSessionID: sessionID)
             }
             if case .listening = model.pillState {
@@ -904,6 +920,7 @@ final class PillPanelController {
             if meetingPress {
                 pressTarget = nil
                 _ = intent.forceClosed()
+                openingTargetScreenRect = nil
                 chrome.open = false
                 removeDockEscapeMonitors()
                 installEscapeMonitors()
@@ -1007,7 +1024,7 @@ final class PillPanelController {
         teardownDrag()
         if meetingPress {
             meetingPress = false
-            waitForExit = true
+            waitForExit = panel.frame.contains(mousePosition)
             update()
             return
         }
