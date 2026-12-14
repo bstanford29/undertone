@@ -104,6 +104,8 @@ final class MeetingModel: ObservableObject {
     @Published private(set) var transcript: [MeetingChunkRecord] = []
     @Published private(set) var pendingCount = 0
     @Published private(set) var recordingStartedAt: Date?
+    private(set) var micHistory = MeetingLevels()
+    private(set) var systemHistory = MeetingLevels()
     @Published private(set) var microphoneLevel = 0.0
     @Published private(set) var systemAudioLevel = 0.0
     @Published var errorMessage: String?
@@ -117,6 +119,9 @@ final class MeetingModel: ObservableObject {
     /// the detector watches the right one for release.
     private(set) var activeCallPID: pid_t?
     var canStartMeeting: (() -> Bool)?
+    /// Test-only hook: replaces the real recorder/engine teardown inside `stop()`
+    /// while still running its state/session guards and `.stopping` publication.
+    var syntheticStopHandlerForTesting: (() -> Void)?
 
     /// What auto-stop ended, and why.
     struct AutoStop: Equatable, Sendable {
@@ -142,6 +147,9 @@ final class MeetingModel: ObservableObject {
     private var activeLoadToken: UUID?
 
     var hasPendingRecovery: Bool { !pending.isEmpty }
+    /// Matches the old floating panel's recovery cases: an unended recording
+    /// session or retained chunks waiting for retry.
+    var needsRecovery: Bool { currentSession?.status == "recording" || pendingCount > 0 }
     var canLoadSession: Bool {
         MeetingLifecyclePolicy.canLoadSession(isCapturing: state.isBusy,
                                                pendingCount: pending.count,
@@ -154,13 +162,18 @@ final class MeetingModel: ObservableObject {
                                          exportInFlight: exportTask != nil)
     }
 
-    init(engine: EngineClient, previewMode: Bool = false, recorder: MeetingRecorder = MeetingRecorder()) {
+    init(engine: EngineClient, previewMode: Bool = false, recorder: MeetingRecorder = MeetingRecorder(),
+         manifestURL: URL? = nil) {
         self.engine = engine
         self.previewMode = previewMode
         self.recorder = recorder
-        let root = URL(fileURLWithPath: NSString(string: "~/.undertone/meetings").expandingTildeInPath,
-                       isDirectory: true)
-        self.manifestURL = root.appendingPathComponent("pending.json")
+        if let manifestURL {
+            self.manifestURL = manifestURL
+        } else {
+            let root = URL(fileURLWithPath: NSString(string: "~/.undertone/meetings").expandingTildeInPath,
+                           isDirectory: true)
+            self.manifestURL = root.appendingPathComponent("pending.json")
+        }
         recorder.onChunk = { [weak self] chunk in self?.inbox.append(chunk) }
         recorder.onLevels = { [weak self] speaker, level in
             Task { @MainActor [weak self] in
@@ -194,6 +207,8 @@ final class MeetingModel: ObservableObject {
         }
         activeLoadToken = nil
         activeCallPID = callPID
+        micHistory = MeetingLevels()
+        systemHistory = MeetingLevels()
         state = .starting
         errorMessage = nil
         recordingStartedAt = nil
@@ -255,6 +270,27 @@ final class MeetingModel: ObservableObject {
         lastAutoStop = AutoStop(title: title, at: Date(), reason: "preview")
     }
 
+    /// Preview only: sets synthetic audio levels so the recording waveform
+    /// renders active speech bars without touching the microphone.
+    func setPreviewAudioLevels(microphone: Double, system: Double) {
+        guard previewMode else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        for i in 0..<MeetingLevels.count {
+            let t = Double(i)
+            micHistory.append(microphone * pow(0.55 + 0.45 * sin(t * 1.6), 3), at: now)
+            systemHistory.append(system * pow(0.55 + 0.45 * cos(t * 1.2), 3), at: now)
+        }
+        microphoneLevel = microphone.isFinite ? min(1, max(0, microphone)) : 0
+        systemAudioLevel = system.isFinite ? min(1, max(0, system)) : 0
+    }
+
+    /// Clears a non-recovery `.error` state once the user opens Meetings to
+    /// inspect it, keeping `errorMessage` visible in the Meetings window.
+    func acknowledgeErrorIfIdle() {
+        guard case .error = state, !needsRecovery else { return }
+        state = .idle
+    }
+
     /// Starts a new session under the title of the call that auto-stopped.
     func resumeLast() {
         guard let last = lastAutoStop else { return }
@@ -277,13 +313,18 @@ final class MeetingModel: ObservableObject {
         ignoredDetection = nil
     }
 
-    func stop() {
+    func stop(expectedSessionID: String? = nil) {
         guard state == .recording else { return }
+        if let expectedSessionID, currentSession?.sessionID != expectedSessionID { return }
         state = .stopping
         activeCallPID = nil
         microphoneLevel = 0
         systemAudioLevel = 0
         pollTask?.cancel(); pollTask = nil
+        if let syntheticStopHandlerForTesting {
+            syntheticStopHandlerForTesting()
+            return
+        }
         Task { [weak self] in
             guard let self else { return }
             _ = await recorder.stop()
@@ -296,7 +337,9 @@ final class MeetingModel: ObservableObject {
                 return
             }
             guard let sessionID = currentSession?.sessionID else {
-                state = .error("Meeting session is missing")
+                let message = "Meeting session is missing"
+                state = .error(message)
+                errorMessage = message
                 return
             }
             state = .summarizing
@@ -383,6 +426,12 @@ final class MeetingModel: ObservableObject {
             pendingCount = pending.count
             if !pending.isEmpty { persistManifest() }
         } catch { errorMessage = error.localizedDescription }
+    }
+
+    /// Drops any load still in flight, so it cannot replace the session on
+    /// screen when it returns.
+    func invalidateLoads() {
+        activeLoadToken = nil
     }
 
     // MARK: Editing
@@ -551,7 +600,9 @@ final class MeetingModel: ObservableObject {
                       self.pending.isEmpty else { return }
                 let response = try await engine.request(op: "meeting.end", fields: ["session_id": .string(exportSessionID)])
                 guard self.currentSession?.sessionID == exportSessionID, self.pending.isEmpty else {
-                    self.errorMessage = "Export finished without clearing pending audio."
+                    let message = "Export finished without clearing pending audio."
+                    self.state = .error(message)
+                    self.errorMessage = message
                     return
                 }
                 currentSession = session(from: response) ?? currentSession
@@ -576,8 +627,12 @@ final class MeetingModel: ObservableObject {
         guard state.isBusy else { return }
         let value = level.isFinite ? min(1, max(0, level)) : 0
         switch speaker {
-        case .me: microphoneLevel = value
-        case .others: systemAudioLevel = value
+        case .me:
+            micHistory.append(value, at: ProcessInfo.processInfo.systemUptime)
+            microphoneLevel = value
+        case .others:
+            systemHistory.append(value, at: ProcessInfo.processInfo.systemUptime)
+            systemAudioLevel = value
         }
     }
 
@@ -731,5 +786,32 @@ final class MeetingModel: ObservableObject {
         pending.removeAll()
         pendingCount = 0
         try? FileManager.default.removeItem(at: manifestURL)
+    }
+
+    /// Test-only helper: publishes real `@Published` meeting state transitions
+    /// with synthetic capture data, without touching audio hardware or disk.
+    func setSyntheticStateForTesting(
+        _ newState: State,
+        session: MeetingSession? = nil,
+        updateSession: Bool = false,
+        sessions: [MeetingSession]? = nil,
+        recordingStartedAt: Date? = nil,
+        updateRecordingStartedAt: Bool = false,
+        pendingChunks: [MeetingChunk]? = nil,
+        lastAutoStop: AutoStop? = nil,
+        updateLastAutoStop: Bool = false,
+        errorMessage: String? = nil,
+        updateErrorMessage: Bool = false
+    ) {
+        if updateSession { currentSession = session }
+        if let sessions { self.sessions = sessions }
+        if updateRecordingStartedAt { self.recordingStartedAt = recordingStartedAt }
+        if let pendingChunks {
+            pending = Dictionary(uniqueKeysWithValues: pendingChunks.map { ($0.sequence, $0) })
+            pendingCount = pending.count
+        }
+        if updateLastAutoStop { self.lastAutoStop = lastAutoStop }
+        state = newState
+        if updateErrorMessage { self.errorMessage = errorMessage }
     }
 }
