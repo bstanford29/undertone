@@ -236,7 +236,7 @@ final class PillStyleTests: XCTestCase {
                 return XCTFail("No words for \(style)")
             }
             XCTAssertEqual(spec.pieces.contains(.glyph(.check)), !style.drawsMark(for: .done), "\(style)")
-            XCTAssertTrue(spec.pieces.contains(.button(.undo)), "\(style)")
+            XCTAssertFalse(spec.pieces.contains { if case .button = $0 { true } else { false } }, "\(style)")
         }
     }
 

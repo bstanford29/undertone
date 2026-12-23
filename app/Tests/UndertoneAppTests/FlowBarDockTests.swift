@@ -251,9 +251,7 @@ final class RibbonContentTests: XCTestCase {
         XCTAssertEqual(spec?.pieces, [.spinner, .text("Release fn to insert")])
     }
 
-    func testInsertedShowsTheReadingAndUndoOnlyWhenThereIsSomethingToUndo() {
-        XCTAssertEqual(ribbon(.inserted(totalMS: 742.4)) { $0.canUndo = true }?.pieces,
-                       [.glyph(.check), .mono("<1 s", reserve: "<1 s"), .button(.undo)])
+    func testInsertedShowsTheReadingAndNoButton() {
         XCTAssertEqual(ribbon(.inserted(totalMS: 742.4))?.pieces,
                        [.glyph(.check), .mono("<1 s", reserve: "<1 s")])
         XCTAssertEqual(ribbon(.inserted(totalMS: 2400))?.pieces,
@@ -340,10 +338,9 @@ final class RibbonContentTests: XCTestCase {
     }
 
     func testTheButtonsReuseTheExistingShortcuts() {
-        XCTAssertEqual(RibbonAction.undo.shortcut, "⌥⇧Z")
         XCTAssertEqual(RibbonAction.insertAgain.shortcut, "⌥⇧V")
         XCTAssertTrue(RibbonAction.insertAgain.isSolid)
-        XCTAssertFalse(RibbonAction.undo.isSolid)
+        XCTAssertFalse(RibbonAction.why.isSolid)
     }
 }
 
@@ -363,12 +360,12 @@ final class RibbonGeometryTests: XCTestCase {
 
     func testARibbonEndingInAChipOrButtonTucksItIn() {
         XCTAssertEqual(RibbonSpec([.waveform, .commandChip]).trailingPadding, 6)
-        XCTAssertEqual(RibbonSpec([.glyph(.check), .button(.undo)]).trailingPadding, 6)
+        XCTAssertEqual(RibbonSpec([.glyph(.check), .button(.why)]).trailingPadding, 6)
         XCTAssertEqual(RibbonSpec([.spinner, .text("Cleaning")]).trailingPadding, 14)
     }
 
     func testPieceFramesRunLeftToRightWithTenPointGaps() {
-        let spec = RibbonSpec([.glyph(.check), .mono("742 ms", reserve: "742 ms"), .button(.undo)])
+        let spec = RibbonSpec([.glyph(.check), .mono("742 ms", reserve: "742 ms"), .button(.why)])
         let frames = spec.pieceFrames
         XCTAssertEqual(frames[0].minX, 14)
         for index in 1..<frames.count {
@@ -380,9 +377,9 @@ final class RibbonGeometryTests: XCTestCase {
     }
 
     func testAClickOnTheButtonFindsItAndAClickBesideItDoesNot() {
-        let spec = RibbonSpec([.glyph(.check), .mono("742 ms", reserve: "742 ms"), .button(.undo)])
+        let spec = RibbonSpec([.glyph(.check), .mono("742 ms", reserve: "742 ms"), .button(.why)])
         let button = spec.pieceFrames[2]
-        XCTAssertEqual(spec.action(at: CGPoint(x: button.midX, y: button.midY)), .undo)
+        XCTAssertEqual(spec.action(at: CGPoint(x: button.midX, y: button.midY)), .why)
         XCTAssertNil(spec.action(at: CGPoint(x: spec.pieceFrames[0].midX, y: 18)))
     }
 
