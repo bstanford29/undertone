@@ -110,7 +110,8 @@ struct MeetingVoicesBar: View {
                     }
                 }
                 .font(.system(size: 14))
-                Text((session.voiceNames ?? [:]).isEmpty ? "Click a voice to give it a name."
+                Text((session.voiceNames ?? [:]).count < found.count
+                     ? "Click a voice to give it a name. Answers, downloads and new notes will use it."
                      : "Answers, downloads and new notes use these names.")
                     .font(.system(size: 13)).foregroundStyle(Theme.secondary)
             } else if canFind {

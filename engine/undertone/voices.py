@@ -35,8 +35,9 @@ MODELS = (
      "98daf9bcf1c8abf3db374fec4c27a5eda7c58705bb3f180d057b085a72a88bb5"),
 )
 SAMPLE_RATE = 16_000
-# On sample recordings with 2 and 4 people, 0.7 to 0.8 finds everyone once.
-SAME_VOICE_THRESHOLD = 0.75
+# On sample recordings with 2 and 4 people, 0.7 to 0.8 finds everyone once. Over
+# an hour of them, 0.75 heard two extra people and 0.8 did not.
+SAME_VOICE_THRESHOLD = 0.8
 # Less than this in a whole meeting is a cough or crosstalk, not a person.
 MIN_VOICE_SECONDS = 2.0
 MAX_VOICES = 12
