@@ -174,6 +174,16 @@ final class PillStyleTests: XCTestCase {
             await drainMain()
             let frame = panel.panelFrameForTesting
             XCTAssertTrue(panel.isClickPointForTesting(screenPoint: CGPoint(x: frame.midX, y: frame.midY)), "\(edge)")
+            let onTheLight: CGPoint
+            switch edge {
+            case .bottom: onTheLight = CGPoint(x: frame.midX, y: screen.minY + 2)
+            case .top: onTheLight = CGPoint(x: frame.midX, y: screen.maxY - 2)
+            case .left: onTheLight = CGPoint(x: screen.minX + 2, y: frame.midY)
+            case .right: onTheLight = CGPoint(x: screen.maxX - 2, y: frame.midY)
+            }
+            XCTAssertTrue(panel.isClickPointForTesting(screenPoint: onTheLight), "\(edge)")
+            model.pillStyle = .classic
+            XCTAssertFalse(panel.isClickPointForTesting(screenPoint: onTheLight), "Classic \(edge)")
         }
     }
 

@@ -587,9 +587,9 @@ final class PillPanelController {
                 edge: model.pillEdge, panelSize: panelSize
             )
         case .ribbon(let spec):
-            return chrome.meetingRect(spec, edge: model.pillEdge, panelSize: panelSize).contains(point)
+            return voiceRect(chrome.meetingRect(spec, edge: model.pillEdge, panelSize: panelSize)).contains(point)
         case .column(let column):
-            if FlowBarDock.columnCapsuleRect(column, edge: model.pillEdge, panelSize: panelSize).contains(point) {
+            if voiceRect(FlowBarDock.columnCapsuleRect(column, edge: model.pillEdge, panelSize: panelSize)).contains(point) {
                 return true
             }
             if let label = FlowBarDock.columnLabelRect(column, edge: model.pillEdge, panelSize: panelSize) {
@@ -598,6 +598,19 @@ final class PillPanelController {
             return false
         case .nudge:
             return FlowBarDock.cardRect(edge: model.pillEdge, panelSize: panelSize).contains(point)
+        }
+    }
+
+    /// The ribbon's click area, run out to the screen edge when the style draws
+    /// your voice there, so a click on the light itself still stops dictation.
+    private func voiceRect(_ rect: CGRect) -> CGRect {
+        let inputs = model.ribbonInputs
+        guard case .listening = inputs.pillState, model.pillStyle.replacesRibbon(for: inputs), lift == 0 else { return rect }
+        switch model.pillEdge {
+        case .bottom: return CGRect(x: rect.minX, y: 0, width: rect.width, height: rect.maxY)
+        case .top: return CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: panelSize.height - rect.minY)
+        case .left: return CGRect(x: 0, y: rect.minY, width: rect.maxX, height: rect.height)
+        case .right: return CGRect(x: rect.minX, y: rect.minY, width: panelSize.width - rect.minX, height: rect.height)
         }
     }
 
@@ -832,7 +845,7 @@ final class PillPanelController {
             }
             return .nudge(detected, action)
         case .ribbon(let spec):
-            let rect = chrome.meetingRect(spec, edge: model.pillEdge, panelSize: panelSize)
+            let rect = voiceRect(chrome.meetingRect(spec, edge: model.pillEdge, panelSize: panelSize))
             guard rect.contains(point) else { return nil }
             if let action = FlowBarDock.ribbonAction(at: point, spec: spec, edge: model.pillEdge, panelSize: panelSize) {
                 if action == .stop, spec.meeting != nil,
@@ -854,7 +867,7 @@ final class PillPanelController {
             }
             return nil
         case .column(let column):
-            let rect = FlowBarDock.columnCapsuleRect(column, edge: model.pillEdge, panelSize: panelSize)
+            let rect = voiceRect(FlowBarDock.columnCapsuleRect(column, edge: model.pillEdge, panelSize: panelSize))
             guard rect.contains(point) else { return nil }
             if case .listening = model.pillState {
                 return .toggleDictation
