@@ -140,9 +140,19 @@ struct MeetingView: View {
 
     // MARK: Problems
 
+    /// What the banner says. Audio that still needs transcribing keeps the
+    /// banner up after its error is dismissed, because it holds the only retry.
+    /// While capture runs, waiting audio is normal and says nothing.
+    static func problemText(error: String?, pendingCount: Int, isBusy: Bool) -> String? {
+        if let error { return error }
+        guard pendingCount > 0, !isBusy else { return nil }
+        return "Some of this meeting's audio is not transcribed yet."
+    }
+
     @ViewBuilder
     private var problemBanner: some View {
-        if let message = meetings.errorMessage {
+        if let message = Self.problemText(error: meetings.errorMessage, pendingCount: meetings.pendingCount,
+                                          isBusy: meetings.state.isBusy) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 Label(message, systemImage: "exclamationmark.triangle")
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -151,8 +161,10 @@ struct MeetingView: View {
                         .buttonStyle(TextButtonStyle())
                         .disabled(model.previewMode || meetings.state.isBusy)
                 }
-                Button("Dismiss") { meetings.errorMessage = nil }
-                    .buttonStyle(TextButtonStyle(color: Theme.secondary))
+                if meetings.errorMessage != nil {
+                    Button("Dismiss") { meetings.errorMessage = nil }
+                        .buttonStyle(TextButtonStyle(color: Theme.secondary))
+                }
             }
             .padding(.horizontal, 16).padding(.vertical, 8)
             .background(Theme.fill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
