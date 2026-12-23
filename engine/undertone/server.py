@@ -16,12 +16,11 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 import yaml
 
 from . import config as settings, dictionary, history, learning, meeting, meeting_ask, removed, review
-from .cleanup import SPOKEN_KINDS, OllamaModelNotFoundError
+from .cleanup import SPOKEN_KINDS, OllamaModelNotFoundError, local_ollama_url
 
 logger = logging.getLogger("undertone.server")
 
@@ -159,13 +158,6 @@ def optional_text(r: dict, key: str, limit: int) -> str | None:
     return value
 
 
-def local_ollama_url(url: str) -> bool:
-    if not isinstance(url, str):
-        return False
-    parsed = urlparse(url)
-    return parsed.scheme == "http" and parsed.hostname in {"localhost", "127.0.0.1", "::1"}
-
-
 # Successful history insert_mode values, plus the bare legacy "failed" (no
 # reason recorded) and "skipped" (row created before insertion is attempted).
 INSERT_MODES = {"ax", "type", "failed", "skipped"}
@@ -298,7 +290,7 @@ class Engine:
                     "model": cfg["cleanup_model"], "error_message": self.error,
                     "high": self.high_status, "high_model": cfg.get("cleanup_high_model"),
                     "keep_alive": str(cfg.get("ollama_keep_alive", "60m"))}
-        if isinstance(r.get("op"), str) and r["op"].startswith(("learning.", "learned.", "speech.", "profile.")):
+        if isinstance(r.get("op"), str) and r["op"].startswith(("learning.", "learned.", "speech.", "review.")):
             # These operations use their own local lock and do not need either
             # model, so recovery remains available during model warm-up.
             return self._dispatch(r, emit=emit)
@@ -329,7 +321,7 @@ class Engine:
         context = r.get("context")
         if context is not None and not isinstance(context, dict):
             raise ValueError("Invalid cleanup context")
-        return review.with_profile(cfg), level, app, context, text_field(r, "raw")
+        return cfg, level, app, context, text_field(r, "raw")
 
     # ----- live dictation -------------------------------------------------
 
@@ -368,7 +360,7 @@ class Engine:
             logger.info("dropping an unfinished live dictation session")
             stale.cancel()
         session = LiveDictation(
-            self.transcriber, clean_result, level=level, dictionary=data, config=review.with_profile(cfg), app=app,
+            self.transcriber, clean_result, level=level, dictionary=data, config=cfg, app=app,
             context=validated, vocab=vocab,
             min_unit_words=int(cfg.get("live_min_unit_words", 8)),
             max_unit_words=int(cfg.get("live_max_unit_words", 40)),
@@ -817,12 +809,10 @@ class Engine:
         if op in {"learned.add", "learned.ignore", "learned.never_ask"}:
             action = op.removeprefix("learned.")
             return learning.act(r.get("suggestion_id"), action)
-        if op == "profile.list":
-            return {**review.list_items(), "running": self.reviewer.running,
+        if op == "review.list":
+            return {**review.learned(), "running": self.reviewer.running,
                     "enabled": settings.load_config()["nightly_review"]}
-        if op == "profile.undo":
-            return review.undo(r.get("profile_id"))
-        if op == "profile.review_now":
+        if op == "review.now":
             return {"started": self.reviewer.start_now()}
         if op == "speech.removed":
             with history._connect() as db:

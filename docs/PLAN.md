@@ -127,6 +127,12 @@ Core Audio audio-only capture on macOS 14.4+ (ScreenCaptureKit fallback on older
 ### Phase 7. Daily use
 Two weeks of daily use. Compare history tables. Proof: daily use, no paste fallbacks, no guard fires.
 
+### Phase 13. Clean up more, and learn from history
+- Task 1, done: stronger cleanup, a switch per kind of clutter, and a list of what was taken out (#41).
+- Task 2: a nightly review (`engine/undertone/review.py`) reads new dictations with a larger local model and suggests misheard names and terms. The user approves each one.
+- Tried and dropped: learning filler habits and putting them in the cleanup prompt. On 240 studied and 40 held-back real dictations, naming "like" and "so" as this speaker's fillers removed no more of them, and the synthetic cases fell from 42 to 40 of 50. Examples of the speaker's own corrections fell to 38.
+- Task 3: recent dictations into the same app as context. Off unless it helps on real dictations.
+
 ## Repo layout
 
 ```

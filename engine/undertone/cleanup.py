@@ -428,6 +428,13 @@ def mentions_correction(text: str) -> bool:
     return bool(_SHORT_CORRECTION_RE.search(" ".join(_correction_words(text))))
 
 
+def local_ollama_url(url: str) -> bool:
+    if not isinstance(url, str):
+        return False
+    parsed = urllib.parse.urlparse(url)
+    return parsed.scheme == "http" and parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+
+
 def tidy_enabled(config: dict[str, Any]) -> bool:
     """True when the brain-dump tidy pass is on (the default)."""
     return config.get("tidy_speech", True) is not False
@@ -459,25 +466,6 @@ def mentions_context_correction(text: str, dictionary: dict[str, Any] | None) ->
     return False
 
 
-def _profile_prompt(config: dict[str, Any], kept: frozenset[str]) -> str:
-    """What the nightly review learned about this speaker (``review.with_profile``)."""
-    items = [item for item in config.get("speech_profile") or [] if item[3] not in kept]
-    fillers = [
-        f'"{before}"' + (" at the start of a sentence" if spoken == "opening_so" else "")
-        for kind, before, _after, spoken in items if kind == "filler"
-    ]
-    examples = [f"Input: {before}\nOutput: {after}" for kind, before, after, _spoken in items if kind == "example"]
-    text = ""
-    if fillers:
-        text += (
-            "\nThis speaker often uses these as fillers. Delete them when they add nothing, "
-            "keep them when they carry meaning: " + ", ".join(fillers) + "."
-        )
-    if examples:
-        text += "\n\nExamples of how this speaker changes their mind:\n\n" + "\n\n".join(examples)
-    return text
-
-
 def _prompt_for(
     dictionary: dict[str, Any], config: dict[str, Any], app: str | None, level: str = "medium"
 ) -> str:
@@ -499,7 +487,6 @@ def _prompt_for(
             f"{pairs}. Change the heard word only when the sentence uses it as that name or term; "
             "leave the ordinary word alone."
         )
-    prompt += _profile_prompt(config, kept) if tidy_enabled(config) else ""
     variants = config.get("app_prompt_variants") or config.get("prompt_variants") or {}
     if app and isinstance(variants, dict):
         variant = variants.get(app)

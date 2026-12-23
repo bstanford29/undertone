@@ -407,22 +407,24 @@ class ServerTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 self.engine.dispatch(bad)
 
-    def test_the_learned_profile_reaches_cleanup_and_can_be_undone(self):
-        from undertone import review
-        review._save([review.Item('filler', 'to be honest', '', 'other', 4)])
-        listed = self.engine.dispatch({'op': 'profile.list'})
+    def test_the_review_lists_learned_fixes_and_starts_on_request(self):
+        dictionary.set_correction('Prea', 'Priya')
+        listed = self.engine.dispatch({'op': 'review.list'})
         self.assertEqual((listed['enabled'], listed['running'], listed['last_review']), (True, False, None))
-        [item] = [entry for entry in listed['items'] if entry['type'] == 'filler']
-        cfg = self.engine._clean_args({'raw': 'x'})[0]
-        self.assertEqual(cfg['speech_profile'], [('filler', 'to be honest', '', 'other')])
-        self.assertEqual(self.engine.dispatch({'op': 'profile.undo', 'profile_id': item['id']})['status'], 'undone')
-        self.assertEqual(self.engine._clean_args({'raw': 'x'})[0]['speech_profile'], [])
-        # The profile is never written into the user's config file.
-        self.assertNotIn('speech_profile', self.engine.dispatch({'op': 'config.get'})['config'])
-        for bad in ({'op': 'profile.undo', 'profile_id': 999}, {'op': 'profile.undo'},
-                    {'op': 'config.update', 'config': {'nightly_review': 'yes'}}):
-            with self.subTest(bad=bad), self.assertRaises(ValueError):
-                self.engine.dispatch(bad)
+        self.assertEqual(listed['items'], [
+            {'heard': 'Prea', 'term': 'Priya', 'learned_at': None, 'reason': 'dictionary'},
+        ])
+        with patch.object(self.engine.reviewer, 'start_now', return_value=True):
+            self.assertEqual(self.engine.dispatch({'op': 'review.now'}), {'started': True})
+        with self.assertRaises(ValueError):
+            self.engine.dispatch({'op': 'config.update', 'config': {'nightly_review': 'yes'}})
+
+    def test_the_review_steps_aside_for_dictation_and_meeting_questions(self):
+        for op in ('clean', 'dictation.start', 'meeting.ask', 'meeting.catchup'):
+            with self.subTest(op=op), patch.object(self.engine.reviewer, 'step_aside') as aside, \
+                    patch.object(self.engine, '_dispatch', return_value={}):
+                self.engine.dispatch({'op': op})
+                aside.assert_called_once()
 
     def test_dictionary_add_supersedes_auto_learning_action(self):
         row_id = self.engine.dispatch({

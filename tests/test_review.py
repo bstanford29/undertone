@@ -1,3 +1,4 @@
+import json
 import tempfile
 import time
 import unittest
@@ -5,12 +6,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from undertone import cleanup, config, dictionary, history, learning, review
-from undertone.judge import Verdict
 
 
 class ReviewTests(unittest.TestCase):
-    """The models are faked: "BIG" drops "to be honest", the everyday model
-    only does so once its prompt names the phrase."""
+    """The model is faked: it reports ``self.says`` for every text that holds the heard words."""
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -24,149 +23,137 @@ class ReviewTests(unittest.TestCase):
             patcher = patch.object(target, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
-        self.breaks = ""
-        self.keep_alives = set()
+        self.says = {"Valora": "Velora"}
+        self.agrees = True
+        self.calls = []
 
-    def add(self, raw, clean="", app="test.app"):
-        return history.record(raw, clean or raw, 0, 0, 0, 0, "type", 1.0, app_bundle_id=app)
+    def add(self, raw, app="test.app"):
+        return history.record(raw, raw, 0, 0, 0, 0, "type", 1.0, app_bundle_id=app)
 
     def fake_model(self, system, raw, model, url, keep_alive, context=None, num_ctx=None):
-        self.keep_alives.add((model, keep_alive))
-        knows = '"to be honest"' in system
-        if knows and self.breaks and self.breaks in raw:
-            return raw.replace(self.breaks, "")
-        if model == "gemma4:31b" or knows:
-            return raw.replace(" to be honest", "")
-        return raw
-
-    def fake_judge(self, raw, clean, model, settings):
-        lost = "invoice" in raw and "invoice" not in clean
-        return Verdict(lost, "to be honest" in clean)
+        self.calls.append((system, raw, model, keep_alive))
+        if system == review.CONFIRM_PROMPT:
+            return json.dumps({"misheard": self.agrees})
+        found = [{"heard": heard, "meant": meant} for heard, meant in self.says.items() if heard in raw]
+        return "Here it is: " + json.dumps({"misheard": found})
 
     def run_review(self):
-        with patch.object(cleanup, "_call_ollama", side_effect=self.fake_model), \
-                patch.object(review, "judge", side_effect=self.fake_judge):
+        with patch.object(cleanup, "_call_ollama", side_effect=self.fake_model):
             return review.run()
 
-    def fill(self):
-        for number in range(30):
-            self.add(f"We need the invoice report number {number} to be honest for the team")
+    def suggested(self):
+        return [(item["produced"], item["replacement"], item["reason"]) for item in learning.list_suggestions()]
 
-    def test_learns_a_filler_uses_it_and_undo_is_final(self):
-        self.fill()
+    def fill(self, start=0):
+        for number in range(start, start + 30):
+            self.add(f"Please send report number {number} to the Valora team")
+
+    def test_a_repeated_mishearing_waits_for_the_user(self):
+        self.add("Please call the Valora team about the renewal")
+        self.add("The Valora contract is ready to sign")
         result = self.run_review()
-        self.assertEqual((result["outcome"], result["learned"]), ("learned", 1))
-        [item] = review.active_profile()
-        self.assertEqual((item.type, item.before), ("filler", "to be honest"))
-        prompt = cleanup._prompt_for({}, review.with_profile(dict(config.DEFAULTS)), None)
-        self.assertIn('"to be honest"', prompt)
-        shown = review.list_items()["items"]
-        self.assertEqual((shown[0]["type"], shown[0]["reason"]), ("filler", "review"))
-        self.assertGreater(shown[0]["learned_at"], time.time() - 60)
+        self.assertEqual((result["outcome"], result["studied"], result["found"]), ("found", 2, 1))
+        self.assertEqual(self.suggested(), [("Valora", "Velora", "review")])
+        self.assertEqual(dictionary.load_dictionary()["corrections"], {})
 
-        review.undo(shown[0]["id"])
-        self.assertEqual(review.active_profile(), [])
-        self.assertEqual(self.run_review()["learned"], 0)
-        self.assertEqual(review.active_profile(), [])
+        learning.act(learning.list_suggestions()[0]["id"], "add")
+        [item] = review.learned()["items"]
+        self.assertEqual((item["heard"], item["term"], item["reason"]), ("Valora", "Velora", "review"))
+        self.assertGreater(item["learned_at"], time.time() - 60)
+
+    def test_once_is_chance_unless_the_name_is_known(self):
+        self.add("Please call the Valora team about the renewal")
+        self.assertEqual(self.run_review()["found"], 0)
+        dictionary.add_term("Velora")
+        self.assertEqual(self.run_review()["found"], 1)
+
+    def test_a_finding_the_second_question_rejects_is_dropped(self):
+        self.fill()
+        self.agrees = False
+        self.assertEqual(self.run_review()["outcome"], "nothing_new")
+        self.assertEqual(self.suggested(), [])
+
+    def test_an_ignored_or_known_fix_is_not_suggested_again(self):
+        self.fill()
+        self.run_review()
+        learning.act(learning.list_suggestions()[0]["id"], "ignore")
+        self.assertEqual(self.run_review()["found"], 0)
+        self.assertEqual(self.suggested(), [])
+
+    def test_only_sound_alike_names_in_the_text_are_plausible(self):
+        text = "Ask Valora if their cash report is ready"
+        for heard, meant, expected in (
+            ("Valora", "Velora", True), ("cash", "Kash", True),
+            ("their", "there", False),  # an ordinary word: grammar, not a name
+            ("Valora", "Zzyzx", False),  # sounds like something else
+            ("Velona", "Velora", False),  # not in the text
+            ("Valora", "valora", False), ("", "Velora", False), ("Valora", 'Vel"ora', False),
+        ):
+            with self.subTest(heard=heard, meant=meant):
+                common = lambda word, **_: word.casefold() in {"their", "there", "cash", "ask", "report"} and word != "Kash"
+                with patch.object(dictionary, "is_common_word", side_effect=common):
+                    self.assertEqual(review.plausible(heard, meant, text), expected)
+
+    def test_the_model_hears_the_names_this_speaker_uses(self):
+        dictionary.add_term("Undertone")
+        for number in range(3):
+            self.add(f"Today I asked Zentrixo about item {number}")
+        self.says = {}
+        self.run_review()
+        names = self.calls[0][0].split("this speaker uses: ")[1].split("\n")[0].split(", ")
+        self.assertIn("Undertone", names)
+        self.assertEqual(names[-1], "Zentrixo")
+
+    def test_an_unreadable_answer_is_not_a_finding(self):
+        for answer in ("no idea", "{broken}", "[1]", '{"misheard": "Valora"}', '{"misheard": [1, {"heard": 2}]}'):
+            with self.subTest(answer=answer), patch.object(cleanup, "_call_ollama", return_value=answer):
+                self.assertEqual(review.find_misheard("Ask Valora", [], config.load_config()), [])
 
     def test_a_model_the_app_uses_stays_loaded_as_configured(self):
         self.fill()
         config.CONFIG_PATH.write_text("ollama_keep_alive: -1\n")
         self.run_review()
-        self.assertEqual(self.keep_alives, {("qwen3.5:latest", -1), ("gemma4:31b", -1)})
+        self.assertEqual({(model, keep) for _, _, model, keep in self.calls}, {("gemma4:31b", -1)})
 
-    def test_a_profile_that_loses_content_is_not_kept(self):
+    def test_only_a_local_model_reads_the_history(self):
         self.fill()
-        self.breaks = "invoice"
-        self.assertEqual(self.run_review()["outcome"], "failed_test")
-        self.assertEqual(review.active_profile(), [])
+        config.CONFIG_PATH.write_text("ollama_url: http://example.com:11434\n")
+        with self.assertRaises(ValueError):
+            self.run_review()
+        self.assertEqual(self.calls, [])
 
-    def test_a_profile_that_breaks_an_ordinary_sentence_is_not_kept(self):
+    def test_the_next_review_reads_only_new_dictations(self):
         self.fill()
-        self.breaks = "so I ran it"
-        self.assertEqual(self.run_review()["outcome"], "failed_test")
-
-    def test_negations_numbers_and_names_are_never_fillers(self):
-        for phrase in ("do not", "never", "at 9", "zzyzx", "one two three four five"):
-            with self.subTest(phrase=phrase):
-                self.assertFalse(review._is_filler_shape(phrase))
-        self.assertTrue(review._is_filler_shape("basically"))
-
-    def test_an_everyday_filler_needs_more_rows_and_a_smaller_share(self):
-        pair = ("it was like really slow today", "It was like really slow today.", "It was really slow today.")
-        keeps = ["I like the old layout better."] * 9
-        [item] = review.find_fillers([pair] * 5, [pair[1]] * 5 + keeps)
-        self.assertEqual((item.before, item.kind, item.seen), ("like", "like", 5))
-        self.assertEqual(review.find_fillers([pair] * 4, [pair[1]] * 4), [])
-        self.assertEqual(review.find_fillers([pair] * 5, [pair[1]] * 5 + keeps * 2), [])
-
-    def test_an_opening_so_is_counted_only_where_it_opens(self):
-        pair = ("so the report is late", "So the report is late.", "The report is late.")
-        inside = ["It failed, so I ran it again."] * 40
-        [item] = review.find_fillers([pair] * 5, [pair[1]] * 5 + inside)
-        self.assertEqual((item.before, item.kind), ("so", "opening_so"))
-        prompt = cleanup._prompt_for({}, review.with_profile(dict(config.DEFAULTS), [item]), None)
-        self.assertIn('"so" at the start of a sentence', prompt)
-
-    def test_examples_come_from_changes_of_mind_the_everyday_model_missed(self):
-        raw = "Put it in the sidebar. No wait, let's put it in the top bar"
-        better = "Let's put it in the top bar."
-        self.assertEqual([item.type for item in review.find_examples([(raw, raw, better)])], ["example"])
-        self.assertEqual(review.find_examples([(raw, better, better)]), [])
-        trimmed = "We can put it in the sidebar over there if the team likes that"
-        self.assertEqual(review.find_examples([(trimmed, trimmed, "We can put it in the sidebar if the team likes that.")]), [])
-
-    def test_a_near_miss_of_a_known_name_is_suggested_once(self):
-        dictionary.add_term("Velora")
-        self.add("Please call the Valora team about the renewal today")
-        self.run_review()
-        [suggestion] = learning.list_suggestions()
-        self.assertEqual((suggestion["produced"], suggestion["replacement"], suggestion["reason"]),
-                         ("Valora", "Velora", "review"))
-        self.assertEqual(dictionary.load_dictionary()["corrections"], {})
-        learning.act(suggestion["id"], "ignore")
-        self.run_review()
-        self.assertEqual(learning.list_suggestions(), [])
-
-    def test_a_learned_word_shows_its_date(self):
-        row = self.add("Prea called")
-        learning.act(learning.propose("Prea", "Priya", row, "test.app")["id"], "add")
-        [item] = [item for item in review.list_items()["items"] if item["type"] == "word"]
-        self.assertEqual((item["before"], item["after"], item["reason"]), ("Prea", "Priya", "edit"))
-        self.assertIsNotNone(item["learned_at"])
+        reviewer = review.Reviewer(lambda: False)
+        with patch.object(cleanup, "_call_ollama", side_effect=self.fake_model):
+            reviewer.run_once(asked=True)
+            self.add("One more note for the Valora team")
+            reviewer.run_once(asked=True)
+        self.assertEqual(review.learned()["last_review"]["studied"], 1)
 
     def test_due_needs_new_dictations_and_a_day(self):
         self.assertFalse(review.due())
         self.fill()
         self.assertTrue(review.due())
         reviewer = review.Reviewer(lambda: False, power=lambda: True, idle=lambda: 9999)
-        with patch.object(review, "run", return_value={"outcome": "learned", "last_row_id": 30}):
-            self.assertEqual(reviewer.run_once(), "learned")
+        with patch.object(review, "run", return_value={"outcome": "found", "last_row_id": 30}):
+            self.assertEqual(reviewer.run_once(), "found")
         self.assertFalse(review.due(time.time() + 86400 * 2))  # nothing new since
-        self.fill_more()
+        self.fill(30)
         self.assertFalse(review.due())
         self.assertTrue(review.due(time.time() + 86400 * 2))
-
-    def fill_more(self):
-        for number in range(30, 60):
-            self.add(f"We need the invoice report number {number} to be honest for the team")
 
     def test_the_review_steps_aside(self):
         self.fill()
         for busy, power, idle, asked, expected in (
             (True, True, 9999, True, "interrupted"), (False, False, 9999, False, "interrupted"),
-            (False, True, 5, False, "interrupted"), (False, False, 0, True, "learned"),
+            (False, True, 5, False, "interrupted"), (False, False, 0, True, "found"),
         ):
             reviewer = review.Reviewer(lambda: busy, power=lambda: power, idle=lambda: idle)
             with self.subTest(busy=busy, power=power, idle=idle), \
-                    patch.object(cleanup, "_call_ollama", side_effect=self.fake_model), \
-                    patch.object(review, "judge", side_effect=self.fake_judge):
+                    patch.object(cleanup, "_call_ollama", side_effect=self.fake_model):
                 self.assertEqual(reviewer.run_once(asked=asked), expected)
         self.assertFalse(reviewer.running)
-
-    def test_an_unreadable_profile_never_stops_dictation(self):
-        with patch.object(review, "_connect", side_effect=OSError):
-            self.assertEqual(review.with_profile({})["speech_profile"], [])
 
 
 if __name__ == "__main__":

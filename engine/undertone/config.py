@@ -38,8 +38,8 @@ DEFAULTS: dict[str, Any] = {
     "tidy_speech": True,
     # Kinds of spoken clutter to leave in the text, from cleanup.SPOKEN_KINDS.
     "keep_spoken": [],
-    # Learn from the local history once a day, while the Mac is idle and
-    # plugged in. An empty review_model uses cleanup_high_model.
+    # Look for misheard names in the local history once a day, while the Mac is
+    # idle and plugged in. An empty review_model uses cleanup_high_model.
     "nightly_review": True,
     "review_model": "",
     "short_utterance_words": 6,
