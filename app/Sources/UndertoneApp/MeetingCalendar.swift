@@ -124,7 +124,7 @@ final class MeetingCalendar: ObservableObject {
         access = previewMode ? .allowed : Self.currentAccess()
         if previewMode {
             meetings = PreviewFixtures.upcomingMeetings
-            plans.set("Can the roadmap move up a week?\nWho names the last two intake fields", for: meetings[0])
+            plans.set("Can the roadmap move up a week?\nWho names the last two intake fields?", for: meetings[0])
         } else if let data = try? Data(contentsOf: self.plansURL),
                   let saved = try? JSONDecoder().decode(MeetingPlans.self, from: data) {
             plans = saved
@@ -340,7 +340,7 @@ struct MeetingBeforePage: View {
     private func lastTime(_ session: MeetingSession) -> some View {
         let open = (session.todos ?? []).enumerated().filter { !$0.element.done || ticked.contains($0.element.text) }
         if !open.isEmpty {
-            heading("Still open from last time").padding(.top, 30)
+            heading("Still open from last time").padding(.top, 30).padding(.bottom, 6)
             ForEach(open, id: \.offset) { _, todo in
                 Button { toggle(todo, session) } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -348,7 +348,7 @@ struct MeetingBeforePage: View {
                             .font(.system(size: 17))
                             .foregroundStyle(todo.done ? Theme.accent : Theme.secondary)
                             .frame(width: 24, height: 28)
-                        Text(todo.text).font(.system(size: 16))
+                        Text(todo.promise).font(.system(size: 16))
                             .strikethrough(todo.done)
                             .foregroundStyle(todo.done ? Theme.secondary : Theme.ink)
                             .multilineTextAlignment(.leading)
