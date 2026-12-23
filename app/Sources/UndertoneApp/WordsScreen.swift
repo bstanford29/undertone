@@ -246,10 +246,18 @@ struct WordsScreen: View {
     private func add() {
         let phrase = trimmed(newPhrase), text = trimmed(newText)
         guard !phrase.isEmpty else { return }
-        let sent = text.isEmpty
-            ? change("dictionary.add", ["term": .string(phrase)])
-            : change("dictionary.replace", ["phrase": .string(phrase), "replacement": .string(text)])
-        if sent { newPhrase = ""; newText = "" }
+        // The fields empty only once the entry is saved, and only if nobody
+        // has typed something else in them since.
+        let clear: @MainActor () -> Void = {
+            guard trimmed(newPhrase) == phrase, trimmed(newText) == text else { return }
+            newPhrase = ""
+            newText = ""
+        }
+        if text.isEmpty {
+            change("dictionary.add", ["term": .string(phrase)], onSaved: clear)
+        } else {
+            change("dictionary.replace", ["phrase": .string(phrase), "replacement": .string(text)], onSaved: clear)
+        }
     }
 
     private func removeTerm(_ term: String) {
@@ -266,20 +274,21 @@ struct WordsScreen: View {
 
     /// Every change answers with the whole dictionary, so one reply refreshes
     /// all four lists.
-    @discardableResult
-    private func change(_ op: String, _ fields: [String: JSONValue]) -> Bool {
+    private func change(
+        _ op: String, _ fields: [String: JSONValue], onSaved: @escaping @MainActor () -> Void = {}
+    ) {
         guard !model.previewMode else {
             errorMessage = "The preview does not change your words."
-            return false
+            return
         }
         Task {
             do {
                 apply(try await model.engine.request(op: op, fields: fields))
                 errorMessage = nil
+                onSaved()
             } catch {
                 errorMessage = error.localizedDescription
             }
         }
-        return true
     }
 }
