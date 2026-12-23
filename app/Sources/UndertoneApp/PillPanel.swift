@@ -246,6 +246,10 @@ enum FlowBarState {
                 return .column(column)
             }
             guard let spec = FlowBarDock.ribbon(for: inputs) else { return .nub }
+            if model.pillStyle.drawsMark, PillMoment(state: inputs.pillState, hoverOpen: false).isEnding,
+               case .glyph = spec.pieces.first {
+                return .ribbon(RibbonSpec(Array(spec.pieces.dropFirst())))
+            }
             return .ribbon(spec)
         }
     }

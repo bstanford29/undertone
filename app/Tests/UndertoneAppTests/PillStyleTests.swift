@@ -48,14 +48,14 @@ final class PillStyleTests: XCTestCase {
     func testAProblemKeepsItsColorWhileItFades() {
         var pose = PillPose.settled(.clean)
         run(&pose, .problem, from: .clean, seconds: 0.4)
-        XCTAssertTrue(pose.problem)
+        XCTAssertEqual(pose.ending, .problem)
         XCTAssertEqual(pose.doneAge, 0.4, accuracy: 0.05)
         run(&pose, .rest, from: .problem, seconds: 0.1)
-        XCTAssertTrue(pose.problem, "It must not flash green on the way out")
+        XCTAssertEqual(pose.ending, .problem, "It must not flash green on the way out")
     }
 
     func testEveryNumberStaysFiniteForEveryStyleAndMoment() {
-        for moment in [PillMoment.hidden, .rest, .hover, .talk, .clean, .done, .problem] {
+        for moment in [PillMoment.hidden, .rest, .hover, .talk, .clean, .done, .problem, .failed] {
             let pose = PillPose.settled(moment, locked: true)
             XCTAssertEqual(pose.history.count, PillPose.historyCount)
             for value in [pose.open, pose.hover, pose.clean, pose.done, pose.level, pose.visible] + pose.history {
@@ -73,7 +73,7 @@ final class PillStyleTests: XCTestCase {
         XCTAssertEqual(PillMoment(state: .working, hoverOpen: false), .clean)
         XCTAssertEqual(PillMoment(state: .inserted(totalMS: 400), hoverOpen: false), .done)
         XCTAssertEqual(PillMoment(state: .guarded(totalMS: 400), hoverOpen: false), .problem)
-        XCTAssertEqual(PillMoment(state: .error("No"), hoverOpen: false), .problem)
+        XCTAssertEqual(PillMoment(state: .error("No"), hoverOpen: false), .failed)
         XCTAssertEqual(PillMoment(state: .recording(elapsed: 4), hoverOpen: false), .hidden)
         XCTAssertEqual(PillMoment(state: .notice("Saved"), hoverOpen: false), .hidden)
     }
@@ -138,6 +138,7 @@ final class PillStyleTests: XCTestCase {
     @MainActor
     func testTheDrawingFollowsDictationAndNeverTakesAClick() async {
         let model = AppModel(previewMode: true)
+        model.pillState = .idle
         let panel = PillPanelController(model: model, screenFrameForTesting: screen)
         await drainMain()
         XCTAssertEqual(model.pillStyle, .glow)
@@ -189,6 +190,34 @@ final class PillStyleTests: XCTestCase {
         model.pillStyle = .classic
         guard case .column = FlowBarState.viewState(model: model, hovered: nil, open: false) else {
             return XCTFail("Classic keeps its column on a side edge")
+        }
+    }
+
+    @MainActor
+    func testARestingPillStopsRedrawing() async throws {
+        let model = AppModel(previewMode: true)
+        model.pillState = .idle
+        let panel = PillPanelController(model: model, screenFrameForTesting: screen)
+        await drainMain()
+        XCTAssertEqual(panel.artForTesting.sceneForTesting.pace, .full)
+        try await Task.sleep(for: .seconds(PillArtController.settleTime + 0.3))
+        XCTAssertEqual(panel.artForTesting.sceneForTesting.pace, .still)
+        model.pillState = .listening(level: 0.4)
+        await drainMain()
+        XCTAssertEqual(panel.artForTesting.sceneForTesting.pace, .full)
+    }
+
+    @MainActor
+    func testOnlyOneTickShowsWhenTheStyleDrawsItsOwn() {
+        let model = AppModel(previewMode: true)
+        model.pillState = .inserted(totalMS: 400)
+        for style in PillStyle.allCases {
+            model.pillStyle = style
+            guard case .ribbon(let spec) = FlowBarState.viewState(model: model, hovered: nil, open: false) else {
+                return XCTFail("No words for \(style)")
+            }
+            XCTAssertEqual(spec.pieces.contains(.glyph(.check)), !style.drawsMark, "\(style)")
+            XCTAssertTrue(spec.pieces.contains(.button(.undo)), "\(style)")
         }
     }
 

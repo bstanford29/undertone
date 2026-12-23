@@ -100,6 +100,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if model.previewMode {
             model.openWindow("Undertone Preview") { PreviewView() }
+            // `--live-pill` also puts the real floating pill on the screen edge.
+            if CommandLine.arguments.contains("--live-pill") { pill = PillPanelController(model: model) }
             // `--height 1500` makes the window tall enough to capture a whole page.
             if let index = CommandLine.arguments.firstIndex(of: "--height"),
                CommandLine.arguments.indices.contains(index + 1),

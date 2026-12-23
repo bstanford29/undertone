@@ -50,6 +50,12 @@ struct PillArt {
 
     /// The longest stretch of edge the light covers, before the size setting.
     static let maxReach: CGFloat = 640
+    /// The size setting, shrunk where a whole pill would not fit, for the
+    /// small pictures in Settings.
+    static func fittedScale(_ wanted: CGFloat, style: PillStyle, along: CGFloat) -> CGFloat {
+        style == .ripple || style == .trace ? min(wanted, along / 206) : wanted
+    }
+
     /// Room for the deepest drawing, light included, before the size setting.
     static let depth: CGFloat = 96
 
@@ -81,11 +87,22 @@ struct PillArt {
         Double(min((flat ? size.width : size.height) / scale, Self.maxReach))
     }
     private var breath: Double { scene.warm ? 0.5 + 0.5 * sin(time * 1.5) : 0.5 }
-    /// Green once typed, amber when something needs a look.
+    /// Green once typed, amber when it was kept raw, red when it failed.
     private var outcome: RGB {
-        pose.problem ? RGB(dark ? 0xF2B950 : 0xB26A00) : RGB(dark ? 0x30D158 : 0x0E8A3A)
+        switch pose.ending {
+        case .problem: return RGB(dark ? 0xF2B950 : 0xB26A00)
+        case .failed: return RGB(dark ? 0xFF6961 : 0xC62F28)
+        default: return RGB(dark ? 0x30D158 : 0x0E8A3A)
+        }
     }
-    private var outcomeOnBlack: RGB { RGB(pose.problem ? 0xF2B950 : 0x30D158) }
+    private var outcomeOnBlack: RGB { 
+        switch pose.ending {
+        case .problem: return RGB(0xF2B950)
+        case .failed: return RGB(0xFF6961)
+        default: return RGB(0x30D158)
+        }
+    }
+    private var troubled: Bool { pose.ending != .done }
 
     func draw() {
         switch scene.style {
@@ -234,7 +251,7 @@ struct PillArt {
         let center = point(u, v)
         let unit = scale * size
         var path = Path()
-        if pose.problem {
+        if troubled {
             path.move(to: CGPoint(x: center.x, y: center.y - 5 * unit))
             path.addLine(to: CGPoint(x: center.x, y: center.y + 0.8 * unit))
             path.move(to: CGPoint(x: center.x, y: center.y + 4.6 * unit))
@@ -503,7 +520,8 @@ struct PillArt {
                 scene.warm ? RGB(dark ? 0xC3C9CD : 0x4A5257) : Self.gray, dots)
         }
         let v = mix(9, mix(23, 16, done), open)
-        solid(0, v, mix(46, mix(full, 46, done), open), mix(6, mix(34, 16, done), open), opacity: part(0, 0.3))
+        let width = mix(46, mix(full, 46, done), open)
+        solid(0, v, width, mix(6, mix(34, 16, done), open), opacity: part(0, 0.3))
 
         let inside = part(0.5, 0.95)
         let start = -full / 2 + 10
@@ -513,6 +531,8 @@ struct PillArt {
             let dip = 0.75 * exp(-pow(sweep - Double(index), 2) / 18) * clean
             let tall = 2 + pose.history[index] * (1 - dip) * 21
             let u = start + (Double(index) + (1 - pose.slide) * (1 - clean)) * 3.6
+            // The body is still growing while the first bars appear.
+            guard abs(u) < width / 2 - 5 else { continue }
             bar(u, v, 2, tall, bright.glow.mixed(with: Self.glyph, clean),
                 mix(min(1, 0.25 + age), 0.75, clean) * inside * (1 - done))
         }
@@ -528,21 +548,21 @@ struct PillArt {
         let gains = [0.62, 0.86, 1, 0.8, 0.55]
         let onWall = dark ? bright.glow : ink.core
         let resting = scene.warm ? onWall : Self.gray
-        let settled = pose.problem ? 1.0 : 1 - done
+        let settled = troubled ? 1.0 : 1 - done
         for index in 0..<5 {
             let talk = 6 + level * 32 * gains[index] * (0.68 + 0.32 * ripplePhase(index, 10))
             let tidy = 6 + 10 * pow(0.5 + 0.5 * sin(time * 6 - Double(index) * 0.8), 3)
             let tall = mix(4, mix(mix(talk, tidy, clean), 6, done), open)
             let wide = mix(4, 6, open)
             let u = Double(index - 2) * mix(8, 10, open), v = mix(10, 27, open)
-            let color = resting.mixed(with: onWall, open).mixed(with: outcome, pose.problem ? done : 0)
+            let color = resting.mixed(with: onWall, open).mixed(with: outcome, troubled ? done : 0)
             let outline = dark ? Color.black.opacity(0.55 * settled) : Color.white.opacity(0.85 * settled)
             let halo = 1.6 * scale
             context.fill(pillPath(rect(u, v, wide, tall).insetBy(dx: -halo, dy: -halo)), with: .color(outline))
             bar(u, v, wide, tall, color, settled)
         }
         lock(37, 27, pose.locked * open, size: 1.35, color: onWall)
-        if !pose.problem { mark(0, 20, done * open, size: 1.7, color: outcome) }
+        if !troubled { mark(0, 20, done * open, size: 1.7, color: outcome) }
     }
 
     /// The original pill, for its picture in Settings.

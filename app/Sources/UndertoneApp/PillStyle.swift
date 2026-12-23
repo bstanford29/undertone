@@ -103,14 +103,19 @@ enum PillMoment: Equatable, Sendable {
     case talk
     case clean
     case done
+    /// The text went in, but kept raw.
     case problem
+    /// The text could not be typed.
+    case failed
 
     var isOpen: Bool {
         switch self {
-        case .talk, .clean, .done, .problem: return true
+        case .talk, .clean, .done, .problem, .failed: return true
         case .hidden, .rest, .hover: return false
         }
     }
+
+    var isEnding: Bool { self == .done || self == .problem || self == .failed }
 
     init(state: PillState, hoverOpen: Bool) {
         switch state {
@@ -118,13 +123,18 @@ enum PillMoment: Equatable, Sendable {
         case .listening: self = .talk
         case .working: self = .clean
         case .inserted: self = .done
-        case .guarded, .error: self = .problem
+        case .guarded: self = .problem
+        case .error: self = .failed
         default: self = .hidden
         }
     }
 }
 
 extension PillStyle {
+    /// Styles that draw their own tick or exclamation mark, so the words leave
+    /// theirs out.
+    var drawsMark: Bool { self == .lit || self == .dot }
+
     /// How far the words move in from the edge so they clear the drawing.
     /// The ribbon already sits `RibbonMetrics.inset` in from the panel edge.
     func lift(for inputs: FlowBarDock.RibbonInputs, size: PillSize) -> CGFloat {
@@ -159,11 +169,9 @@ extension PillStyle {
 
 /// Everything the drawing needs that is not the microphone level.
 struct PillArtScene: Equatable {
-    /// How often to redraw. A resting pill breathes slowly, so it does not
-    /// need the frame rate that speech does.
+    /// A resting pill is one still picture; its window does the breathing.
     enum Pace: Equatable {
         case full
-        case slow
         case still
     }
 
@@ -190,7 +198,9 @@ struct PillPose: Equatable {
     var clean: Double = 0
     /// 1 once the text is typed, or could not be.
     var done: Double = 0
-    var problem = false
+    /// Which ending is showing: `done`, `problem`, or `failed`. It stays put
+    /// while the color fades.
+    var ending: PillMoment = .done
     /// Seconds since `done` began.
     var doneAge: Double = 9
     var level: Double = 0
@@ -217,8 +227,8 @@ struct PillPose: Equatable {
         hover = Self.unit(hover + (moment == .hover ? dt / 0.16 : -dt / 0.2))
         visible = Self.unit(visible + (moment == .hidden ? -dt / 0.25 : dt / 0.15))
         clean = ease(clean, moment == .clean ? 1 : 0, 12)
-        let finished = moment == .done || moment == .problem
-        if finished { problem = moment == .problem }
+        let finished = moment.isEnding
+        if finished { ending = moment }
         done = ease(done, finished ? 1 : 0, 14)
         doneAge = finished && previous != moment ? 0 : doneAge + dt
         locked = ease(locked, isLocked && moment == .talk ? 1 : 0, 14)
@@ -242,8 +252,8 @@ struct PillPose: Equatable {
         pose.hover = moment == .hover ? 1 : 0
         pose.visible = moment == .hidden ? 0 : 1
         pose.clean = moment == .clean ? 1 : 0
-        pose.done = moment == .done || moment == .problem ? 1 : 0
-        pose.problem = moment == .problem
+        pose.done = moment.isEnding ? 1 : 0
+        if moment.isEnding { pose.ending = moment }
         pose.doneAge = 0.6
         pose.locked = locked && moment == .talk ? 1 : 0
         pose.level = moment == .talk ? level : 0

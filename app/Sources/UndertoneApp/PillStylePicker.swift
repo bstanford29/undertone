@@ -93,7 +93,8 @@ private struct PillStyleTile: View {
 
     private func picture(_ scene: PillArtScene, _ pose: PillPose, dark: Bool) -> some View {
         Canvas { context, size in
-            PillArt(context: context, size: size, scene: scene, pose: pose, dark: dark, scale: 0.8).draw()
+            PillArt(context: context, size: size, scene: scene, pose: pose, dark: dark,
+                    scale: PillArt.fittedScale(0.8, style: scene.style, along: size.width)).draw()
         }
     }
 }
@@ -127,7 +128,8 @@ struct PillStyleSheet: View {
             Step(id: "Hands-free", moment: .talk, pose: .settled(.talk, locked: true, level: 0.5)),
             Step(id: "Clean", moment: .clean, pose: .settled(.clean)),
             Step(id: "Done", moment: .done, pose: .settled(.done)),
-            Step(id: "Problem", moment: .problem, pose: .settled(.problem)),
+            Step(id: "Kept raw", moment: .problem, pose: .settled(.problem)),
+            Step(id: "Failed", moment: .failed, pose: .settled(.failed)),
         ]
     }()
 
@@ -147,7 +149,8 @@ struct PillStyleSheet: View {
                                 PillArt(context: context, size: area,
                                         scene: PillArtScene(style: style, size: size, tint: tint, edge: edge,
                                                             moment: step.moment, anchor: middle),
-                                        pose: step.pose, dark: dark, scale: size.scale * 0.62).draw()
+                                        pose: step.pose, dark: dark,
+                                        scale: PillArt.fittedScale(size.scale * 0.62, style: style, along: middle * 2)).draw()
                             }
                         }
                         .frame(minWidth: 80, maxWidth: .infinity)

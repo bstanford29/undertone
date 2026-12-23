@@ -11,10 +11,7 @@ struct PillArtView: View {
     @State private var motion = PillMotion()
 
     /// Reduce Motion still shows how loud you are, with nothing traveling.
-    private var interval: Double {
-        if reduceMotion { return 0.1 }
-        return scene.pace == .slow ? 1.0 / 12 : 1.0 / 60
-    }
+    private var interval: Double { reduceMotion ? 0.1 : 1.0 / 60 }
 
     private var paused: Bool {
         scene.pace == .still || (reduceMotion && scene.moment != .talk)
@@ -52,6 +49,8 @@ private struct PillArtHost: View {
 final class PillArtController {
     private let art = PillArtModel()
     private let panel: OverlayPanel
+    /// Holds the drawing, so its layer can breathe without redrawing it.
+    private let breather = NSView()
     private let showsPanel: Bool
     private var settle: DispatchWorkItem?
     private var shownFrame: CGRect = .null
@@ -75,7 +74,12 @@ final class PillArtController {
         panel.ignoresMouseEvents = true
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        panel.contentView = NSHostingView(rootView: PillArtHost(art: art, level: level))
+        breather.wantsLayer = true
+        let hosting = NSHostingView(rootView: PillArtHost(art: art, level: level))
+        hosting.autoresizingMask = [.width, .height]
+        hosting.frame = breather.bounds
+        breather.addSubview(hosting)
+        panel.contentView = breather
     }
 
     /// The stretch of edge the drawing needs around `nub`, kept on the screen,
@@ -108,6 +112,7 @@ final class PillArtController {
         scene.pace = art.scene.pace
         guard scene != art.scene || place.frame != shownFrame else { return }
         scene.pace = .full
+        stopBreathing()
         if shownFrame != place.frame {
             shownFrame = place.frame
             panel.setFrame(place.frame, display: true)
@@ -121,6 +126,7 @@ final class PillArtController {
     func hideNow() {
         settle?.cancel()
         settle = nil
+        stopBreathing()
         if art.scene.moment != .hidden || art.scene.pace != .still {
             art.scene.moment = .hidden
             art.scene.pace = .still
@@ -128,8 +134,37 @@ final class PillArtController {
         panel.orderOut(nil)
     }
 
-    /// Once the motion is over, a resting pill slows down and an unseen one
-    /// stops, so an idle Mac is not redrawing sixty times a second.
+    private static let breathKey = "breath"
+
+    /// Dims and brightens the finished picture. Core Animation runs this
+    /// outside the app, so a resting pill costs Undertone nothing.
+    private func startBreathing() {
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        let breath = CABasicAnimation(keyPath: "opacity")
+        breath.fromValue = 1
+        breath.toValue = 0.6
+        breath.duration = 2.1
+        breath.autoreverses = true
+        breath.repeatCount = .infinity
+        breath.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        breath.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: 20, preferred: 15)
+        breather.layer?.add(breath, forKey: Self.breathKey)
+    }
+
+    /// Brings the picture back to full strength from wherever the breath was.
+    private func stopBreathing() {
+        guard let layer = breather.layer, layer.animation(forKey: Self.breathKey) != nil else { return }
+        let current = layer.presentation()?.opacity ?? 1
+        layer.removeAnimation(forKey: Self.breathKey)
+        let back = CABasicAnimation(keyPath: "opacity")
+        back.fromValue = current
+        back.toValue = 1
+        back.duration = 0.12
+        layer.add(back, forKey: "wake")
+    }
+
+    /// Once the motion is over the drawing stops, so an idle Mac is not
+    /// redrawing sixty times a second.
     private func scheduleSettle() {
         settle?.cancel()
         settle = nil
@@ -138,14 +173,9 @@ final class PillArtController {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.settle = nil
-                switch self.art.scene.moment {
-                case .rest: self.art.scene.pace = self.art.scene.warm ? .slow : .still
-                case .hover: self.art.scene.pace = .still
-                case .hidden:
-                    self.art.scene.pace = .still
-                    self.panel.orderOut(nil)
-                default: break
-                }
+                self.art.scene.pace = .still
+                if self.art.scene.moment == .rest, self.art.scene.warm { self.startBreathing() }
+                if self.art.scene.moment == .hidden { self.panel.orderOut(nil) }
             }
         }
         settle = work
