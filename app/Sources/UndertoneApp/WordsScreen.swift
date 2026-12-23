@@ -279,6 +279,10 @@ struct WordsScreen: View {
         }
         guard let response = try? await model.engine.request(op: "review.list"),
               let running = response.running else { return }
+        if canReview, response.lastReview != lastReview {
+            // Its own task: a change of `reviewing` cancels the caller.
+            Task { await model.refreshLearnedSuggestions() }
+        }
         lastReview = response.lastReview
         canReview = true
         reviewing = running
@@ -301,16 +305,16 @@ struct WordsScreen: View {
         }
     }
 
-    /// While a check runs, asks how it is going, then shows what it found.
+    /// Asks how the review is going while this page is open: often during a
+    /// check, now and then otherwise, since the nightly one starts by itself.
+    /// A change of `reviewing` starts this again at the other pace.
     private func followReview() async {
-        guard reviewing, !model.previewMode else { return }
-        while reviewing {
-            try? await Task.sleep(for: .seconds(3))
+        guard !model.previewMode else { return }
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(reviewing ? 3 : 60))
             if Task.isCancelled { return }
             await loadReview()
         }
-        // `reviewing` just changed, which cancels this task.
-        Task { await model.refreshLearnedSuggestions() }
     }
 
     private func loadSentences() async {
