@@ -128,7 +128,6 @@ final class MeetingCalendar: ObservableObject {
         } else if let data = try? Data(contentsOf: self.plansURL),
                   let saved = try? JSONDecoder().decode(MeetingPlans.self, from: data) {
             plans = saved
-            plans.prune(now: Date())
         }
     }
 
@@ -153,8 +152,11 @@ final class MeetingCalendar: ObservableObject {
 
     func refresh(now: Date = Date()) {
         guard !previewMode else { return }
-        access = Self.currentAccess()
-        guard access == .allowed else { meetings = []; return }
+        var kept = plans
+        kept.prune(now: now)
+        if kept != plans { plans = kept; savePlans() }
+        if access != Self.currentAccess() { access = Self.currentAccess() }
+        guard access == .allowed else { if !meetings.isEmpty { meetings = [] }; return }
         if observer == nil {
             observer = NotificationCenter.default.addObserver(
                 forName: .EKEventStoreChanged, object: store, queue: .main) { [weak self] _ in
@@ -264,6 +266,8 @@ struct UpcomingMeetingsSection: View {
                     }
                 }
             }
+            // Reads the calendar again, so a page left open overnight shows the new day.
+            .onChange(of: context.date) { _, now in calendar.refresh(now: now) }
             .padding(.top, left.isEmpty && (calendar.access != .notAsked || calendar.hidesOffer) ? 0 : 24)
         }
     }
