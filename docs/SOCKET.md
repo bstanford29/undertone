@@ -118,6 +118,9 @@ idempotent, while a mismatch is rejected.
 {"id":22,"op":"meeting.get","session_id":"<session_id>","offset":0,"limit":100}
 {"id":23,"op":"meeting.list","limit":50}
 {"id":24,"op":"meeting.end","session_id":"<session_id>"}
+{"id":25,"op":"meeting.export","session_id":"<session_id>","format":"txt","exact":false}
+{"id":27,"op":"meeting.todo","session_id":"<session_id>","text":"You send the report","done":true}
+{"id":28,"op":"meeting.todos","limit":50}
 ```
 
 `meeting.start` returns a `session` object containing `session_id`, timestamps,
@@ -128,10 +131,27 @@ can be retried. `meeting.get` returns a bounded `session` with chunk rows and
 `next_offset`; `meeting.list` returns bounded session summaries. A meeting with
 untranscribed chunks cannot end.
 
+Each chunk row from `meeting.get` has `text`, exactly what was heard, and
+`clean_text`, the same words without um and uh. `session.links` holds one entry
+per summary bullet: `section`, `text`, `note` (the typed line it fills in, or
+null) and `sources` (chunk `seq` numbers). A bullet without a trustworthy source
+has an empty `sources` list. Links follow the bullet text, so a bullet the person
+edits no longer has one. Meetings summarized by an older build return `[]`.
+
+`session.todos` lists the bullets under "Action items" as `text`, `done` and
+`mine` (the summary gives it to "You"). `meeting.todo` ticks or unticks one by
+its exact text, and never changes the summary. `meeting.todos` returns the
+person's own open items across the 100 newest meetings, each with `session_id`,
+`title` and `started_at`.
+
+`meeting.export` returns `filename` and `content` for the whole transcript.
+`format` is `txt`, `md` or `srt`. `exact:true` keeps every um and uh. The engine
+writes no file; the app saves the content where the person can find it.
+
 Set `obsidian_vault_path` explicitly through `config.update` before exporting:
 
 ```json
-{"id":25,"op":"config.update","config":{"obsidian_vault_path":"/Users/example/Vault"}}
+{"id":26,"op":"config.update","config":{"obsidian_vault_path":"/Users/example/Vault"}}
 ```
 
 An unset path never guesses a vault and `meeting.end` returns the retained

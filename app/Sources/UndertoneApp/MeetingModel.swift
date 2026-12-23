@@ -104,6 +104,11 @@ final class MeetingModel: ObservableObject {
     @Published private(set) var transcript: [MeetingChunkRecord] = []
     @Published private(set) var pendingCount = 0
     @Published private(set) var recordingStartedAt: Date?
+    /// Set while the person has paused recording. Audio is dropped until resume.
+    @Published private(set) var pausedAt: Date?
+    /// The person's own open to-dos from recent meetings.
+    @Published private(set) var openTodos: [MeetingTodo] = []
+    @Published private(set) var download: Download = .idle
     private(set) var micHistory = MeetingLevels()
     private(set) var systemHistory = MeetingLevels()
     @Published private(set) var microphoneLevel = 0.0
@@ -130,10 +135,21 @@ final class MeetingModel: ObservableObject {
         let reason: String
     }
 
+    /// The state of the last transcript download.
+    enum Download: Equatable, Sendable {
+        case idle
+        case saving
+        case saved(URL)
+        case failed(String)
+    }
+
     /// Typing pauses this long before the edit is saved.
     static let saveDebounceMilliseconds = 600
 
     private var saveTask: Task<Void, Never>?
+    /// The newest edit on its way to the engine. Ending a meeting waits for it,
+    /// so the notes are written from everything the person typed.
+    private var saveRequest: Task<Void, Never>?
     private var pendingSessionID: String?
     private var pendingNotes: String?
     private var pendingSummary: String?
@@ -206,6 +222,7 @@ final class MeetingModel: ObservableObject {
             return
         }
         activeLoadToken = nil
+        pausedAt = nil
         activeCallPID = callPID
         micHistory = MeetingLevels()
         systemHistory = MeetingLevels()
@@ -316,6 +333,7 @@ final class MeetingModel: ObservableObject {
     func stop(expectedSessionID: String? = nil) {
         guard state == .recording else { return }
         if let expectedSessionID, currentSession?.sessionID != expectedSessionID { return }
+        resumeClock()
         state = .stopping
         activeCallPID = nil
         microphoneLevel = 0
@@ -343,8 +361,10 @@ final class MeetingModel: ObservableObject {
                 return
             }
             state = .summarizing
+            flushEdits()
+            await saveRequest?.value
             do {
-                let response = try await engine.request(op: "meeting.end", fields: ["session_id": .string(sessionID)])
+                let response = try await engine.meetingEnd(sessionID: sessionID)
                 if let session = self.session(from: response) { currentSession = session }
                 clearManifest()
                 state = .idle
@@ -360,11 +380,98 @@ final class MeetingModel: ObservableObject {
     }
 
     func loadSessions() async {
-        guard !previewMode else { sessions = PreviewFixtures.meetingSessions; return }
+        guard !previewMode else {
+            sessions = PreviewFixtures.meetingSessions
+            await loadOpenTodos()
+            return
+        }
         do {
             let response = try await engine.request(op: "meeting.list", fields: ["limit": .number(100)])
             sessions = response.sessions ?? []
         } catch { errorMessage = error.localizedDescription }
+        await loadOpenTodos()
+    }
+
+    // MARK: Pause
+
+    var isPaused: Bool { pausedAt != nil }
+
+    /// The moment the recording clock should read: now, or when it was paused.
+    func clock(at now: Date = Date()) -> Date { pausedAt ?? now }
+
+    func togglePause() {
+        guard state == .recording else { return }
+        if isPaused {
+            recorder.setPaused(false)
+            resumeClock()
+        } else {
+            recorder.setPaused(true)
+            pausedAt = Date()
+            microphoneLevel = 0
+            systemAudioLevel = 0
+        }
+    }
+
+    /// Moves the start forward by the paused time, so the clock shows how much
+    /// was recorded rather than how long ago the meeting began.
+    private func resumeClock(at now: Date = Date()) {
+        guard let pausedAt else { return }
+        recordingStartedAt = recordingStartedAt?.addingTimeInterval(max(0, now.timeIntervalSince(pausedAt)))
+        self.pausedAt = nil
+    }
+
+    // MARK: To-dos
+
+    func loadOpenTodos() async {
+        guard !previewMode else { openTodos = PreviewFixtures.openTodos; return }
+        // An older engine has no such call. The list then simply stays empty.
+        openTodos = (try? await engine.meetingOpenTodos())?.todos ?? []
+    }
+
+    func setTodo(sessionID: String, text: String, done: Bool) {
+        markTodo(sessionID: sessionID, text: text, done: done)
+        guard !previewMode else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                _ = try await engine.meetingSetTodo(sessionID: sessionID, text: text, done: done)
+            } catch {
+                markTodo(sessionID: sessionID, text: text, done: !done)
+                errorMessage = "To-do not saved: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// A ticked item stays in the list, crossed out, until the list reloads.
+    private func markTodo(sessionID: String, text: String, done: Bool) {
+        if let index = openTodos.firstIndex(where: { $0.sessionID == sessionID && $0.text == text }) {
+            openTodos[index].done = done
+        }
+        if currentSession?.sessionID == sessionID,
+           let index = currentSession?.todos?.firstIndex(where: { $0.text == text }) {
+            currentSession?.todos?[index].done = done
+        }
+    }
+
+    // MARK: Transcript download
+
+    func downloadTranscript(format: MeetingTranscriptFormat, exact: Bool, to directory: URL? = nil) async {
+        guard let session = currentSession, download != .saving else { return }
+        guard !previewMode else { download = .failed("Preview mode does not save files."); return }
+        download = .saving
+        do {
+            let response = try await engine.meetingExport(sessionID: session.sessionID, format: format, exact: exact)
+            guard let filename = response.filename, let content = response.content else {
+                throw EngineClientError.protocolViolation("meeting.export returned no file")
+            }
+            download = .saved(try MeetingTranscriptFile.save(content, named: filename, in: directory))
+        } catch {
+            download = .failed("Could not save the transcript: \(error.localizedDescription)")
+        }
+    }
+
+    func clearDownload() {
+        if download != .saving { download = .idle }
     }
 
     func load(_ session: MeetingSession) async {
@@ -413,7 +520,8 @@ final class MeetingModel: ObservableObject {
                                             notes: loadedSession.notes, titleSource: loadedSession.titleSource,
                                             summaryEdited: loadedSession.summaryEdited,
                                             updatedAt: loadedSession.updatedAt,
-                                            searchText: loadedSession.searchText ?? session.searchText)
+                                            searchText: loadedSession.searchText ?? session.searchText,
+                                            links: loadedSession.links, todos: loadedSession.todos)
             transcript = chunks
             pending = Dictionary(uniqueKeysWithValues: chunks.compactMap { row in
                 guard MeetingLifecyclePolicy.shouldRetryChunk(status: row.status),
@@ -509,6 +617,7 @@ final class MeetingModel: ObservableObject {
         state = .summarizing
         Task { [weak self] in
             guard let self else { return }
+            await saveRequest?.value
             do {
                 let response = try await engine.meetingSummarize(sessionID: session.sessionID)
                 if let updated = response.session { apply(updated) }
@@ -536,7 +645,9 @@ final class MeetingModel: ObservableObject {
             applyLocalEdit(sessionID: sessionID, title: title, notes: notes, summary: summary)
             return
         }
-        Task { [weak self] in
+        let previous = saveRequest
+        saveRequest = Task { [weak self] in
+            await previous?.value
             guard let self else { return }
             do {
                 let response = try await engine.meetingUpdate(sessionID: sessionID, title: title,
@@ -598,7 +709,7 @@ final class MeetingModel: ObservableObject {
                 guard self.state == .summarizing,
                       self.currentSession?.sessionID == exportSessionID,
                       self.pending.isEmpty else { return }
-                let response = try await engine.request(op: "meeting.end", fields: ["session_id": .string(exportSessionID)])
+                let response = try await engine.meetingEnd(sessionID: exportSessionID)
                 guard self.currentSession?.sessionID == exportSessionID, self.pending.isEmpty else {
                     let message = "Export finished without clearing pending audio."
                     self.state = .error(message)
@@ -712,7 +823,8 @@ final class MeetingModel: ObservableObject {
                                                sttMS: response.sttMS, errorCode: response.errorCode,
                                                retainedPath: prior.retainedPath,
                                                sourcePath: prior.sourcePath,
-                                               voiceActivity: prior.voiceActivity)
+                                               voiceActivity: prior.voiceActivity,
+                                               cleanText: response.cleanText)
     }
 
     private func session(from response: EngineResponse) -> MeetingSession? {
@@ -729,6 +841,7 @@ final class MeetingModel: ObservableObject {
     private func handleRecorderError(_ error: MeetingRecorderError) {
         errorMessage = error.localizedDescription
         if state == .recording {
+            resumeClock()
             state = .stopping
             pollTask?.cancel()
             pollTask = nil

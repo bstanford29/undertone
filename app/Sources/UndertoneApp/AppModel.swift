@@ -2010,7 +2010,7 @@ final class AppModel: ObservableObject {
     }
 
     private func restPillState(now: Date = Date()) -> PillState {
-        Self.restingPillState(for: meetings.state, recordingStartedAt: meetings.recordingStartedAt, now: now)
+        Self.restingPillState(for: meetings.state, recordingStartedAt: meetings.recordingStartedAt, now: meetings.clock(at: now))
     }
 
     private func beginMeetingPillLifecycle(preservingDeferredCall: Bool = false) {
@@ -2093,7 +2093,7 @@ final class AppModel: ObservableObject {
         guard meetings.state == .recording else { return }
         guard case .recording = pillState else { return }
         let started = meetings.recordingStartedAt ?? now
-        pillState = .recording(elapsed: max(0, now.timeIntervalSince(started)))
+        pillState = .recording(elapsed: max(0, meetings.clock(at: now).timeIntervalSince(started)))
     }
 
     /// Surfaces meeting failures that only set `MeetingModel.errorMessage`

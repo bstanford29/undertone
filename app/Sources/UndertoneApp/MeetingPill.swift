@@ -70,10 +70,10 @@ struct MeetingPill: View {
                 let phase = reduced ? 0 : context.date.timeIntervalSinceReferenceDate
                     .truncatingRemainder(dividingBy: 1.85) / 1.85
                 ZStack {
-                    Circle().fill(red).frame(width: expanded ? 9 : 7, height: expanded ? 9 : 7)
-                        .shadow(color: red.opacity(0.6), radius: 4)
+                    Circle().fill(meetings.isPaused ? Color.gray : red).frame(width: expanded ? 9 : 7, height: expanded ? 9 : 7)
+                        .shadow(color: red.opacity(meetings.isPaused ? 0 : 0.6), radius: 4)
                         .overlay {
-                            if !reduced {
+                            if !reduced && !meetings.isPaused {
                                 Circle().stroke(red.opacity(0.8 * (1 - phase)), lineWidth: 1)
                                     .scaleEffect(1 + 1.7 * phase)
                             }
@@ -93,7 +93,7 @@ struct MeetingPill: View {
                 }
             }
             if expanded {
-                Text("Recording").font(.system(size: 12, weight: .semibold))
+                Text(meetings.isPaused ? "Paused" : "Recording").font(.system(size: 12, weight: .semibold))
                     .frame(width: 86, alignment: .leading).position(x: 81, y: 29)
                 Rectangle().fill(.white.opacity(0.13)).frame(width: 1, height: 54).position(x: 134, y: 43)
                 HStack(spacing: 7) {

@@ -460,17 +460,17 @@ struct RecordingStrip: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            Circle().fill(Theme.recording).frame(width: 9, height: 9).accessibilityHidden(true)
+            Circle().fill(meetings.isPaused ? Theme.secondary : Theme.recording).frame(width: 9, height: 9).accessibilityHidden(true)
             Text(title).font(.system(size: 14, weight: .semibold))
             if meetings.state == .recording {
                 SwiftUI.TimelineView(.periodic(from: .now, by: 1)) { context in
-                    Text(Self.elapsed(since: meetings.recordingStartedAt, now: context.date))
+                    Text(Self.elapsed(since: meetings.recordingStartedAt, now: meetings.clock(at: context.date)))
                         .monospacedDigit()
                         .foregroundStyle(Theme.secondary)
                 }
                 LevelBars(level: meetings.microphoneLevel, color: Theme.accent)
                 LevelBars(level: meetings.systemAudioLevel, color: Theme.others)
-                Text("You and others, saved on this Mac").font(Theme.label).foregroundStyle(Theme.secondary)
+                Text(meetings.isPaused ? "Nothing is being recorded" : "You and others, saved on this Mac").font(Theme.label).foregroundStyle(Theme.secondary)
             }
             Spacer(minLength: 0)
             if meetings.state == .recording {
@@ -489,7 +489,7 @@ struct RecordingStrip: View {
         case .starting: return "Getting ready to record"
         case .stopping: return "Saving the recording"
         case .summarizing: return "Writing your notes"
-        default: return "Recording"
+        default: return meetings.isPaused ? "Paused" : "Recording"
         }
     }
 
