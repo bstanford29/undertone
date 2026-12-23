@@ -8,6 +8,7 @@ private final class ScriptedCorrectionFields: CorrectionFieldReading {
     let retired: Bool
     let observations: [CorrectionFieldObservation?]
     private var index = 0
+    private(set) var readingLog: [String] = []
 
     init(anchor: CorrectionFieldAnchor?, retired: Bool = false, observations: [CorrectionFieldObservation?]) {
         self.initialAnchor = anchor
@@ -15,6 +16,8 @@ private final class ScriptedCorrectionFields: CorrectionFieldReading {
         self.observations = observations
     }
 
+    func beginReading(_ target: TargetSnapshot) { readingLog.append("begin") }
+    func endReading() { readingLog.append("end") }
     func correctionAnchor(for target: TargetSnapshot) -> CorrectionFieldAnchor? { initialAnchor }
     func correctionReferenceIsRetired(_ target: TargetSnapshot) -> Bool { retired }
     func correctionObservation(in appBundleID: String) -> CorrectionFieldObservation? {
@@ -225,6 +228,33 @@ final class CorrectionWatcherTests: XCTestCase {
         let unrelated = await run([field("Search for Thaw now", newElement: true)],
                                   target: missing, produced: "Please open Thor now", noAnchor: true)
         XCTAssertTrue(unrelated.isEmpty)
+    }
+
+    func testAnEditorThatEndsWithALineBreakLearnsAndCountsAsClearedWhenOnlyThatIsLeft() async {
+        let missing = TargetSnapshot(bundleID: "fixture.app", element: nil, value: nil, selectedText: nil, selectedRange: nil)
+        let learned = await run([nil, field("Nora\n", newElement: true), field("Zelvoriax\n", newElement: true)],
+                                target: missing, noAnchor: true)
+        XCTAssertEqual(learned.first?.replacement, "Zelvoriax")
+        let cleared = await run([nil, field("Nora\n", newElement: true), field("\n", newElement: true),
+                                 field("Zelvoriax\n", newElement: true)], target: missing, noAnchor: true)
+        XCTAssertTrue(cleared.isEmpty)
+    }
+
+    func testReadingEndsWithTheWatchAndNeverEndsTheNextOne() async {
+        let reader = ScriptedCorrectionFields(anchor: anchor(), observations: [field("Nora"), field("")])
+        let watcher = EditWatcher(inserter: reader, interval: .milliseconds(3), duration: .milliseconds(200), stability: .milliseconds(2))
+        watcher.start(rowID: 1, produced: "Nora", target: original(), knownTerms: []) { _, _, _ in }
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(reader.readingLog, ["end", "begin", "end"])
+
+        let steady = ScriptedCorrectionFields(anchor: anchor(), observations: [field("Nora")])
+        let second = EditWatcher(inserter: steady, interval: .milliseconds(20), duration: .seconds(5), stability: .milliseconds(2))
+        second.start(rowID: 1, produced: "Nora", target: original(), knownTerms: []) { _, _, _ in }
+        second.start(rowID: 2, produced: "Nora", target: original(), knownTerms: []) { _, _, _ in }
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(steady.readingLog.last, "begin")
+        second.cancel()
+        XCTAssertEqual(steady.readingLog.last, "end")
     }
 
     func testSendingRightAfterTheFixStillLearns() async {

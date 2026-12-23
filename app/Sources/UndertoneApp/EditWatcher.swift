@@ -103,6 +103,7 @@ final class EditWatcher {
     func cancel() {
         task?.cancel()
         task = nil
+        inserter.endReading()
     }
 
     func start(
@@ -114,8 +115,11 @@ final class EditWatcher {
         let initialReceipt = target.element == nil ? nil : InsertionReceipt.make(rowID: rowID, produced: produced, target: target)
         let originalAnchor = inserter.correctionAnchor(for: target)
         Self.logger.notice("correction identity: row=\(rowID, privacy: .public) anchor_available=\(originalAnchor != nil, privacy: .public)")
+        inserter.beginReading(target)
         task = Task { [weak self] in
             guard let self else { return }
+            // A cancelled watch was ended by `cancel`, and a new one may be reading.
+            defer { if !Task.isCancelled { self.inserter.endReading() } }
             guard !Task.isCancelled else {
                 self.log("watch_cancelled", rowID: rowID)
                 return
@@ -180,7 +184,7 @@ final class EditWatcher {
                 // When the original reference vanished before the first poll,
                 // exact unedited output can establish the insertion's field.
                 let confirmedInitialValue = isFirstObservation && ContinuousClock.now < recoveryDeadline
-                    && (value == baseline?.expectedValue || (!produced.isEmpty && value == produced)
+                    && (value == baseline?.expectedValue || Self.isOnly(produced, in: value)
                         || (target.element == nil && (found?.kept ?? 0) >= 3))
                 let canEstablishInitialField = confirmedInitialValue && anchor == nil
                     && (target.element == nil || self.inserter.correctionReferenceIsRetired(target))
@@ -188,7 +192,7 @@ final class EditWatcher {
                 // readback or a narrow correction with at least two unchanged
                 // words as textual continuity before adopting a new reference.
                 let continuousRebind = sameEditor && (
-                    found != nil || (confirmedInitialValue && value == produced) || lastObservedValue.map {
+                    found != nil || (confirmedInitialValue && Self.isOnly(produced, in: value)) || lastObservedValue.map {
                         Self.hasRebindContinuity(previous: $0, current: value)
                     } == true)
                 if let anchor, let observedAnchor = observation.anchor,
@@ -218,7 +222,8 @@ final class EditWatcher {
                         return
                     }
                     baseline = InsertionReceipt(rowID: rowID, target: observation.target, produced: produced,
-                                                expectedValue: produced,
+                                                // Some editors end every field with a line break.
+                                                expectedValue: Self.isOnly(produced, in: value) ? value : produced,
                                                 insertedRange: CFRange(location: 0, length: produced.utf16.count),
                                                 appBundleID: appBundleID)
                     self.log("snapshot_recovered", rowID: rowID)
@@ -247,19 +252,20 @@ final class EditWatcher {
                     settleFinishedEdit()
                     return
                 }
+                // A cleared field can still hold the editor's own line break.
+                if found == nil, value.allSatisfy(\.isNewline) {
+                    self.log("field_cleared", rowID: rowID)
+                    settleFinishedEdit()
+                    return
+                }
                 guard let edited = found?.text
                     ?? Self.isolatedEditedSpan(expected: receipt.expectedValue, current: value, range: receipt.insertedRange) else {
-                    if value.isEmpty {
-                        self.log("field_cleared", rowID: receipt.rowID)
-                        settleFinishedEdit()
-                    } else {
-                        // Half of an edit can hide the dictated words for a moment.
-                        let since = lostSince ?? .now
-                        lostSince = since
-                        if ContinuousClock.now - since < self.stability * 3 { continue }
-                        self.log("outside_inserted_span", rowID: receipt.rowID)
-                        self.logBoundaryMismatch(receipt: receipt, current: value)
-                    }
+                    // Half of an edit can hide the dictated words for a moment.
+                    let since = lostSince ?? .now
+                    lostSince = since
+                    if ContinuousClock.now - since < self.stability * 3 { continue }
+                    self.log("outside_inserted_span", rowID: receipt.rowID)
+                    self.logBoundaryMismatch(receipt: receipt, current: value)
                     return
                 }
                 lostSince = nil
@@ -301,6 +307,11 @@ final class EditWatcher {
             }
             if !Task.isCancelled { self.log("watch_expired", rowID: rowID) }
         }
+    }
+
+    /// The dictated text alone, with or without line breaks after it.
+    nonisolated static func isOnly(_ produced: String, in value: String) -> Bool {
+        !produced.isEmpty && value.hasPrefix(produced) && value.dropFirst(produced.count).allSatisfy(\.isNewline)
     }
 
     private enum Settlement { case reported, ignored, notAWordFix }

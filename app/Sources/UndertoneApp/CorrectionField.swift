@@ -52,6 +52,9 @@ struct CorrectionFieldObservation {
 }
 
 protocol CorrectionFieldReading: AnyObject {
+    /// Asks an app that hides its text fields to show them until `endReading`.
+    @MainActor func beginReading(_ target: TargetSnapshot)
+    @MainActor func endReading()
     @MainActor func correctionAnchor(for target: TargetSnapshot) -> CorrectionFieldAnchor?
     @MainActor func correctionReferenceIsRetired(_ target: TargetSnapshot) -> Bool
     /// nil means the original app or its focused readable field is unavailable.
@@ -59,6 +62,30 @@ protocol CorrectionFieldReading: AnyObject {
 }
 
 extension InsertionController: CorrectionFieldReading {
+    /// Electron apps such as Claude build no accessibility tree until an
+    /// assistive app asks for one with this attribute. It takes them about two
+    /// seconds. It is asked for only after the text was typed, and only while
+    /// the watch lasts, so it never changes how a dictation is inserted.
+    private static let manualAccessibility = "AXManualAccessibility" as CFString
+
+    @MainActor func beginReading(_ target: TargetSnapshot) {
+        endReading()
+        // An app whose field was readable already needs nothing.
+        guard target.element == nil, let app = NSWorkspace.shared.frontmostApplication,
+              app.bundleIdentifier == target.bundleID,
+              app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+        let application = AXUIElementCreateApplication(app.processIdentifier)
+        _ = AXUIElementSetMessagingTimeout(application, 0.25)
+        guard AXUIElementSetAttributeValue(application, Self.manualAccessibility, kCFBooleanTrue) == .success else { return }
+        appReadForCorrections = application
+    }
+
+    @MainActor func endReading() {
+        guard let application = appReadForCorrections else { return }
+        appReadForCorrections = nil
+        _ = AXUIElementSetAttributeValue(application, Self.manualAccessibility, kCFBooleanFalse)
+    }
+
     @MainActor func correctionAnchor(for target: TargetSnapshot) -> CorrectionFieldAnchor? {
         guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == target.bundleID,
               let element = target.element else { return nil }
