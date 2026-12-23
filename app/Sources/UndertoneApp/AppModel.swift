@@ -125,6 +125,9 @@ final class AppModel: ObservableObject {
     @Published var pillPersistent = true
     @Published var pillEdge: PillEdge = .bottom
     @Published var pillOffset: Double = 0.5
+    @Published var pillStyle: PillStyle = .glow
+    @Published var pillSize: PillSize = .medium
+    @Published var pillTint: PillTint = .cyan
     @Published var lastRow: HistoryRow?
     @Published var detectedMeeting: DetectedMeeting?
     /// The Obsidian vault Quick note writes its daily note into. Empty means
@@ -507,6 +510,7 @@ final class AppModel: ObservableObject {
             tidySpeech = TidySpeechSetting.value(from: config)
             nightlyReview = NightlyReviewSetting.value(from: config)
             if case .bool(let value) = config["pill_persistent"] { pillPersistent = value }
+            applyPillLook(config)
             if case .string(let value) = config["pill_edge"], let edge = PillEdge(rawValue: value) { pillEdge = edge }
             if case .number(let value) = config["pill_offset"] { pillOffset = value }
             if case .string(let value) = config["obsidian_vault_path"] { obsidianVaultPath = value }
@@ -1766,6 +1770,36 @@ final class AppModel: ObservableObject {
         return level
     }
 
+    /// The microphone level a pill style draws, on the meter's scale. Room
+    /// noise counts as silence.
+    var pillArtLevel: Double {
+        let level = MeterScale.visual(listeningLevel)
+        return level <= 0.08 ? 0 : level
+    }
+
+    /// Reads the pill's style, size, and color. An unknown value, from a newer
+    /// or hand-edited config, leaves the current one alone.
+    func applyPillLook(_ config: [String: JSONValue]) {
+        if case .string(let value) = config["pill_style"], let style = PillStyle(rawValue: value) { pillStyle = style }
+        if case .string(let value) = config["pill_size"], let size = PillSize(rawValue: value) { pillSize = size }
+        if case .string(let value) = config["pill_color"], let tint = PillTint(rawValue: value) { pillTint = tint }
+    }
+
+    func setPillStyle(_ style: PillStyle) {
+        pillStyle = style
+        saveSetting("pill_style", .string(style.rawValue))
+    }
+
+    func setPillSize(_ size: PillSize) {
+        pillSize = size
+        saveSetting("pill_size", .string(size.rawValue))
+    }
+
+    func setPillTint(_ tint: PillTint) {
+        pillTint = tint
+        saveSetting("pill_color", .string(tint.rawValue))
+    }
+
     /// What the New note control does on the next click: stop what is
     /// running, resume what auto-stop just ended, or start something new.
     var newNoteAction: FlowBarDock.NewNoteAction {
@@ -2485,6 +2519,7 @@ final class AppModel: ObservableObject {
             if case .bool(let value) = config["live_dictation"] { liveDictation = value }
             if case .bool(let value) = config["whisper_mode"] { whisperMode = value }
             if case .bool(let value) = config["pill_persistent"] { pillPersistent = value }
+            applyPillLook(config)
             if case .string(let value) = config["obsidian_vault_path"] { obsidianVaultPath = value }
             if case .bool(let value) = config["double_tap_lock"] {
                 doubleTapLock = value

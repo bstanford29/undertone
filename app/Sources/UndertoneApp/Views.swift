@@ -126,14 +126,33 @@ struct FlowBarPreviewStage: View {
         }
     }
 
+    private var edgeSet: Edge.Set {
+        switch model.pillEdge {
+        case .right: return .trailing
+        case .left: return .leading
+        case .bottom: return .bottom
+        case .top: return .top
+        }
+    }
+
     var body: some View {
         let state = FlowBarState.viewState(model: model, hovered: chrome.hovered, open: chrome.open)
         let size = FlowBarDock.panelSize(for: state, edge: model.pillEdge, newNote: model.newNoteAction)
+        let lift = model.pillStyle.lift(for: model.ribbonInputs, size: model.pillSize)
         ZStack(alignment: alignment) {
             wall
+            if model.pillStyle != .classic {
+                PillArtView(scene: PillArtScene(
+                    style: model.pillStyle, size: model.pillSize, tint: model.pillTint, edge: model.pillEdge,
+                    moment: PillMoment(state: model.pillState, hoverOpen: chrome.open),
+                    locked: model.dictationLocked,
+                    anchor: (model.pillEdge.isHorizontal ? Self.deskSize.width : Self.deskSize.height) / 2
+                ), level: { model.pillArtLevel })
+            }
             FlowBarDockView(chrome: chrome)
                 .environmentObject(model)
                 .frame(width: size.width, height: size.height)
+                .padding(edgeSet, lift)
         }
         .frame(width: Self.deskSize.width, height: Self.deskSize.height)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -228,6 +247,7 @@ struct MeetingPillPreviewStrip: View {
 
 enum PreviewScreen: String, CaseIterable, Identifiable {
     case pill = "Pill"
+    case styles = "Styles"
     case timeline = "Timeline"
     case words = "Words"
     case meetings = "Meetings"
@@ -333,6 +353,10 @@ struct PreviewView: View {
                             .pickerStyle(.segmented)
                             .labelsHidden()
                             .frame(width: 280)
+                            Picker("Style", selection: $model.pillStyle) {
+                                ForEach(PillStyle.allCases) { Text($0.title).tag($0) }
+                            }
+                            .frame(width: 160)
                             Toggle("Command mode", isOn: $model.commandMode)
                             Button(speechDemo ? "Stop demo" : "Speech demo") { speechDemo.toggle() }
                         }
@@ -357,6 +381,9 @@ struct PreviewView: View {
                         }
                     }
                     .onChange(of: dockState) { _, value in applyDockState(value) }
+                case .styles:
+                    PillStyleSheet(dark: appearance == .dark, size: model.pillSize, tint: model.pillTint,
+                                   edge: model.pillEdge)
                 case .timeline:
                     TimelineScreen()
                 case .words:
@@ -388,6 +415,13 @@ struct PreviewView: View {
 
     private func applyCLIPillOptions() {
         if let edge = Self.initialEdge() { model.pillEdge = edge }
+        // `--pill-style drop --pill-size large --pill-color blue`
+        let look = [("--pill-style", "pill_style"), ("--pill-size", "pill_size"), ("--pill-color", "pill_color")]
+        let arguments = ProcessInfo.processInfo.arguments
+        for (flag, key) in look {
+            guard let index = arguments.firstIndex(of: flag), arguments.indices.contains(index + 1) else { continue }
+            model.applyPillLook([key: .string(arguments[index + 1].lowercased())])
+        }
         applyDockState(dockState)
     }
 

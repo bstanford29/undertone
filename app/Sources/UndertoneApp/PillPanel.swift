@@ -115,6 +115,9 @@ final class FlowBarChrome: ObservableObject {
     @Published var open = false
     @Published var compactInExpanded: CGRect?
     @Published var lifted = false
+    /// A drag moves the original nub, whatever the style, so there is
+    /// something under the pointer while the drawing is away.
+    @Published var dragging = false
     @Published var pulse: CGFloat = 1.0
 
     var scale: CGFloat { (lifted ? 1.06 : 1.0) * pulse }
@@ -233,11 +236,20 @@ enum FlowBarState {
             return .nudge(detected)
         default:
             let inputs = model.ribbonInputs(recordingHovered: open)
+            // Every style but Classic draws your voice at the edge itself, so
+            // Command mode only needs its chip, which never turns.
+            if model.pillStyle != .classic, inputs.commandMode, case .listening = inputs.pillState {
+                return .ribbon(RibbonSpec([.commandChip]))
+            }
             // Only dictation stands on end. The meeting timer stays horizontal.
             if !model.pillEdge.isHorizontal, let column = FlowBarDock.column(for: inputs) {
                 return .column(column)
             }
             guard let spec = FlowBarDock.ribbon(for: inputs) else { return .nub }
+            if model.pillStyle.drawsMark(for: PillMoment(state: inputs.pillState, hoverOpen: false)),
+               case .glyph = spec.pieces.first {
+                return .ribbon(RibbonSpec(Array(spec.pieces.dropFirst())))
+            }
             return .ribbon(spec)
         }
     }
@@ -262,6 +274,7 @@ final class PillPanelController {
     private let model: AppModel
     private let chrome = FlowBarChrome()
     private let overlay = DropZoneOverlayController()
+    private let art: PillArtController
     private let tracking = DockTrackingView()
     private var subscriptions = Set<AnyCancellable>()
     private lazy var menuBuilder = FlowMenuBuilder { [weak self] command in self?.model.runFlowMenu(command) }
@@ -315,6 +328,7 @@ final class PillPanelController {
     var isHoverOpenForTesting: Bool { intent.isOpen }
     var hoverPhaseForTesting: DockHoverIntent.Phase { intent.phase }
     var hoveredControlForTesting: DockControl? { chrome.hovered }
+    var artForTesting: PillArtController { art }
     /// The standalone native capture harness records only this view.
     var contentViewForTesting: NSView { tracking }
 
@@ -328,6 +342,9 @@ final class PillPanelController {
         }
         self.model = model
         self.screenFrameForTesting = screenFrameForTesting
+        art = PillArtController(showsPanel: screenFrameForTesting == nil) { [weak model] in
+            model?.pillArtLevel ?? 0
+        }
         if screenFrameForTesting != nil {
             // A test moves the pointer itself, so it starts off the panel.
             mouseLocationForTesting = { CGPoint(x: -10_000, y: -10_000) }
@@ -377,6 +394,10 @@ final class PillPanelController {
         model.$pillOffset.sink { _ in resize() }.store(in: &subscriptions)
         model.$pillPersistent.sink { _ in resize() }.store(in: &subscriptions)
         model.$pillHiddenUntil.sink { _ in resize() }.store(in: &subscriptions)
+        model.$pillStyle.sink { _ in resize() }.store(in: &subscriptions)
+        model.$pillSize.sink { _ in resize() }.store(in: &subscriptions)
+        model.$pillTint.sink { _ in resize() }.store(in: &subscriptions)
+        model.$engineHealth.map(\.warm).removeDuplicates().sink { _ in resize() }.store(in: &subscriptions)
         model.$commandMode.sink { _ in resize() }.store(in: &subscriptions)
         model.$dictationLocked.sink { _ in resize() }.store(in: &subscriptions)
         model.$workingNote.sink { _ in resize() }.store(in: &subscriptions)
@@ -466,6 +487,7 @@ final class PillPanelController {
             visibleFrame = screen.visibleFrame
         } else {
             panel.orderOut(nil)
+            art.hideNow()
             return
         }
         guard FlowBarState.shouldShowPanel(
@@ -475,13 +497,36 @@ final class PillPanelController {
             hidden: model.pillHidden
         ) else {
             panel.orderOut(nil)
+            updateArt(in: visibleFrame, visible: false)
             return
         }
+        if dragState == nil, !isSettling, chrome.dragging { chrome.dragging = false }
         place(in: visibleFrame)
+        updateArt(in: visibleFrame, visible: true)
         if screenFrameForTesting == nil {
             panel.orderFrontRegardless()
         }
         syncHover()
+    }
+
+    /// Points the drawing at what the pill is doing now.
+    private func updateArt(in visibleFrame: CGRect, visible: Bool) {
+        guard !chrome.dragging else {
+            art.hideNow()
+            return
+        }
+        let edge = model.pillEdge
+        let nub = PillPlacement.frame(size: FlowBarDock.panelSize(for: .nub, edge: edge), edge: edge,
+                                      offset: model.pillOffset, inset: 0, in: visibleFrame)
+        let moment = visible ? PillMoment(state: model.pillState, hoverOpen: intent.isOpen) : .hidden
+        art.show(PillArtScene(style: model.pillStyle, size: model.pillSize, tint: model.pillTint, edge: edge,
+                              moment: moment, locked: model.dictationLocked, warm: model.engineHealth.warm),
+                 nub: nub, in: visibleFrame)
+    }
+
+    /// How far the words sit in from the edge, so they clear the drawing.
+    private var lift: CGFloat {
+        model.pillStyle.lift(for: model.ribbonInputs, size: model.pillSize)
     }
 
     private func place(in visibleFrame: CGRect) {
@@ -492,7 +537,7 @@ final class PillPanelController {
                 return meetingPosition.frame(size: size, in: visibleFrame)
             }
             return PillPlacement.frame(size: size, edge: model.pillEdge, offset: model.pillOffset,
-                                       inset: 0, in: visibleFrame)
+                                       inset: lift, in: visibleFrame)
         }
         var frame = positioned(size)
         if case .ribbon(let spec) = viewState, let layout = spec.meeting, layout.expanded {
@@ -542,9 +587,9 @@ final class PillPanelController {
                 edge: model.pillEdge, panelSize: panelSize
             )
         case .ribbon(let spec):
-            return chrome.meetingRect(spec, edge: model.pillEdge, panelSize: panelSize).contains(point)
+            return voiceRect(chrome.meetingRect(spec, edge: model.pillEdge, panelSize: panelSize)).contains(point)
         case .column(let column):
-            if FlowBarDock.columnCapsuleRect(column, edge: model.pillEdge, panelSize: panelSize).contains(point) {
+            if voiceRect(FlowBarDock.columnCapsuleRect(column, edge: model.pillEdge, panelSize: panelSize)).contains(point) {
                 return true
             }
             if let label = FlowBarDock.columnLabelRect(column, edge: model.pillEdge, panelSize: panelSize) {
@@ -553,6 +598,19 @@ final class PillPanelController {
             return false
         case .nudge:
             return FlowBarDock.cardRect(edge: model.pillEdge, panelSize: panelSize).contains(point)
+        }
+    }
+
+    /// The ribbon's click area, run out to the screen edge when the style draws
+    /// your voice there, so a click on the light itself still stops dictation.
+    private func voiceRect(_ rect: CGRect) -> CGRect {
+        let inputs = model.ribbonInputs
+        guard case .listening = inputs.pillState, model.pillStyle.replacesRibbon(for: inputs), lift == 0 else { return rect }
+        switch model.pillEdge {
+        case .bottom: return CGRect(x: rect.minX, y: 0, width: rect.width, height: rect.maxY)
+        case .top: return CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: panelSize.height - rect.minY)
+        case .left: return CGRect(x: 0, y: rect.minY, width: rect.maxX, height: rect.height)
+        case .right: return CGRect(x: rect.minX, y: rect.minY, width: panelSize.width - rect.minX, height: rect.height)
         }
     }
 
@@ -787,7 +845,7 @@ final class PillPanelController {
             }
             return .nudge(detected, action)
         case .ribbon(let spec):
-            let rect = chrome.meetingRect(spec, edge: model.pillEdge, panelSize: panelSize)
+            let rect = voiceRect(chrome.meetingRect(spec, edge: model.pillEdge, panelSize: panelSize))
             guard rect.contains(point) else { return nil }
             if let action = FlowBarDock.ribbonAction(at: point, spec: spec, edge: model.pillEdge, panelSize: panelSize) {
                 if action == .stop, spec.meeting != nil,
@@ -809,7 +867,7 @@ final class PillPanelController {
             }
             return nil
         case .column(let column):
-            let rect = FlowBarDock.columnCapsuleRect(column, edge: model.pillEdge, panelSize: panelSize)
+            let rect = voiceRect(FlowBarDock.columnCapsuleRect(column, edge: model.pillEdge, panelSize: panelSize))
             guard rect.contains(point) else { return nil }
             if case .listening = model.pillState {
                 return .toggleDictation
@@ -925,6 +983,8 @@ final class PillPanelController {
                 removeDockEscapeMonitors()
                 installEscapeMonitors()
             } else {
+                chrome.dragging = true
+                art.hideNow()
                 startLift()
                 showDropZones()
                 installEscapeMonitors()
@@ -999,7 +1059,10 @@ final class PillPanelController {
             return
         }
         let frame = state.frame(forCursor: cursor)
-        guard let screen = dragScreen ?? dockingScreen() else { return }
+        guard let screen = dragScreen ?? dockingScreen() else {
+            update()
+            return
+        }
         let visibleFrame = screen.visibleFrame
         let center = CGPoint(x: frame.midX, y: frame.midY)
         let edge: PillEdge
@@ -1104,13 +1167,14 @@ final class PillPanelController {
     /// the new position.
     private func settle(edge: PillEdge, offset: Double, in visibleFrame: CGRect) {
         let size = FlowBarDock.panelSize(for: viewState, edge: edge, newNote: model.newNoteAction)
-        let target = PillPlacement.frame(size: size, edge: edge, offset: offset, inset: 0, in: visibleFrame)
+        let target = PillPlacement.frame(size: size, edge: edge, offset: offset, inset: lift, in: visibleFrame)
         isSettling = true
         model.setPillDock(edge: edge, offset: offset)
         NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
         guard !reduceMotion else {
             panel.setFrame(target, display: true)
             isSettling = false
+            update()
             return
         }
         NSAnimationContext.runAnimationGroup({ context in
@@ -1120,6 +1184,7 @@ final class PillPanelController {
         }, completionHandler: {
             MainActor.assumeIsolated {
                 self.isSettling = false
+                self.update()
                 self.pulse()
             }
         })
@@ -1268,6 +1333,12 @@ struct FlowBarDockView: View {
             // open animates instead of cutting.
             nub(panelSize: panelSize, hidden: chrome.open)
             capsule(panelSize: panelSize)
+        case .ribbon where drawnElsewhere && chrome.dragging, .column where drawnElsewhere && chrome.dragging:
+            nub(panelSize: panelSize, hidden: false)
+        case .ribbon(let spec) where drawnElsewhere:
+            voiceTarget(spec, panelSize: panelSize)
+        case .column(let column) where drawnElsewhere:
+            spokenOnly(FlowBarDock.columnCapsuleRect(column, edge: edge, panelSize: panelSize), panelSize: panelSize)
         case .ribbon(let spec):
             if let meeting = spec.meeting {
                 let rect = chrome.meetingRect(spec, edge: edge, panelSize: panelSize)
@@ -1286,6 +1357,36 @@ struct FlowBarDockView: View {
         }
     }
 
+    // MARK: Styles drawn at the edge
+
+    /// True when the style's own window shows this state.
+    private var drawnElsewhere: Bool {
+        model.pillStyle.replacesRibbon(for: model.ribbonInputs)
+    }
+
+    /// Nothing to see: the click target and VoiceOver label for a state the
+    /// style draws, plus the Command chip.
+    @ViewBuilder
+    private func voiceTarget(_ spec: RibbonSpec, panelSize: CGSize) -> some View {
+        let rect = FlowBarDock.ribbonRect(spec, edge: edge, panelSize: panelSize)
+        spokenOnly(rect, panelSize: panelSize)
+        if spec.pieces == [.commandChip] {
+            pieceView(.commandChip)
+                .frame(width: RibbonSpec.width(of: .commandChip), height: RibbonMetrics.commandHeight)
+                .shadow(color: .black.opacity(0.30), radius: 6, y: 3)
+                .place(rect.insetBy(dx: (rect.width - RibbonSpec.width(of: .commandChip)) / 2,
+                                    dy: (rect.height - RibbonMetrics.commandHeight) / 2), in: panelSize)
+        }
+    }
+
+    private func spokenOnly(_ rect: CGRect, panelSize: CGSize) -> some View {
+        Color.clear
+            .place(rect, in: panelSize)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(ribbonAccessibilityLabel)
+            .recordingAccessibility(for: model.ribbonInputs) { model.performRibbonAction(.stop) }
+    }
+
     // MARK: Nub
 
     private var nubFill: Color {
@@ -1296,6 +1397,7 @@ struct FlowBarDockView: View {
     private func nub(panelSize: CGSize, hidden: Bool) -> some View {
         let rect = FlowBarDock.nubRect(edge: edge, panelSize: panelSize)
         let warm = model.engineHealth.warm
+        let drawn = model.pillStyle == .classic || chrome.dragging
         RoundedRectangle(cornerRadius: FlowBarMetrics.nubRadius, style: .continuous)
             .fill(nubFill)
             .overlay(
@@ -1306,7 +1408,7 @@ struct FlowBarDockView: View {
             )
             .frame(width: rect.width, height: rect.height)
             .shadow(color: .black.opacity(0.22), radius: 3, y: 1)
-            .opacity(hidden ? 0 : 1)
+            .opacity(hidden || !drawn ? 0 : 1)
             .scaleEffect(x: edge.isHorizontal ? (hidden ? 0.6 : 1) : 1,
                          y: edge.isHorizontal ? 1 : (hidden ? 0.6 : 1))
             .animation(.easeOut(duration: FlowBarMetrics.nubFadeDuration), value: hidden)

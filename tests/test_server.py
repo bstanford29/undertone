@@ -526,6 +526,22 @@ class ServerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.engine.dispatch({'op': 'config.update', 'config': {'pill_offset': 'half'}})
 
+    def test_pill_look_defaults_persists_and_validates(self):
+        saved = self.engine.dispatch({'op': 'config.get'})['config']
+        self.assertEqual((saved['pill_style'], saved['pill_size'], saved['pill_color']), ('glow', 'medium', 'cyan'))
+        look = {'pill_style': 'drop', 'pill_size': 'large', 'pill_color': 'blue'}
+        self.engine.dispatch({'op': 'config.update', 'config': look})
+        saved = self.engine.dispatch({'op': 'config.get'})['config']
+        self.assertEqual({key: saved[key] for key in look}, look)
+        for key in look:
+            with self.assertRaises(ValueError):
+                self.engine.dispatch({'op': 'config.update', 'config': {key: 'sparkles'}})
+
+    def test_unknown_pill_look_in_the_file_falls_back(self):
+        config.CONFIG_PATH.write_text('pill_style: sparkles\npill_size: [large]\npill_color: blue\n')
+        saved = self.engine.dispatch({'op': 'config.get'})['config']
+        self.assertEqual((saved['pill_style'], saved['pill_size'], saved['pill_color']), ('glow', 'medium', 'blue'))
+
     def test_double_tap_lock_defaults_on_and_persists(self):
         self.assertTrue(self.engine.dispatch({'op': 'config.get'})['config']['double_tap_lock'])
         saved = self.engine.dispatch({'op': 'config.update', 'config': {'double_tap_lock': False}})['config']
