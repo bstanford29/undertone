@@ -13,9 +13,16 @@ struct CorrectionFieldAnchor {
     var windowTitle: String? = nil
 
     func hasSameContext(as other: CorrectionFieldAnchor) -> Bool {
+        hasSameContextIgnoringTitle(as: other) && windowTitle == other.windowTitle
+    }
+
+    func hasSameContextIgnoringTitle(as other: CorrectionFieldAnchor) -> Bool {
         CFEqual(window, other.window) && role == other.role
             && placeholder == other.placeholder && description == other.description
-            && windowTitle == other.windowTitle
+    }
+
+    func matchesIgnoringTitle(_ other: CorrectionFieldAnchor) -> Bool {
+        hasSameContextIgnoringTitle(as: other) && hasSameLocation(as: other)
     }
 
     func matches(_ other: CorrectionFieldAnchor) -> Bool {

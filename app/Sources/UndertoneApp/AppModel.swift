@@ -1316,7 +1316,7 @@ final class AppModel: ObservableObject {
                     try await proposeEdit(candidate: candidate, rowID: rowID, appBundleID: receipt.appBundleID)
                     return
                 }
-                guard learnFromCorrections else {
+                guard learnFromCorrections, candidate.automatic else {
                     try await proposeEdit(candidate: candidate, rowID: rowID, appBundleID: receipt.appBundleID)
                     return
                 }

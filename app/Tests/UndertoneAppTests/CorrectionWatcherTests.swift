@@ -116,12 +116,11 @@ final class CorrectionWatcherTests: XCTestCase {
     }
 
     func testConversationContextChangesRejectEvenAtTheSamePosition() async {
-        for key in ["placeholder", "description", "windowTitle"] {
+        for key in ["placeholder", "description"] {
             var changed = anchor()
             switch key {
             case "placeholder": changed.placeholder = "Message other conversation"
-            case "description": changed.description = "Other conversation"
-            default: changed.windowTitle = "Other conversation"
+            default: changed.description = "Other conversation"
             }
             let result = await run([field("Please call Nora"),
                                     field("Please call Zelvoriax", newElement: true, anchor: changed)],
@@ -189,11 +188,98 @@ final class CorrectionWatcherTests: XCTestCase {
         XCTAssertTrue(result.isEmpty)
     }
 
-    func testReboundEditorStillRejectsChangesOutsideDictatedSpan() async {
-        let result = await run([field("Before: Please call Nora after"), field("Changed: Please call Nora after", newElement: true),
-                                field("Before: Please call Zelvoriax after", newElement: true)],
-                               target: original(value: "Before:  after", location: 8), produced: "Please call Nora")
+    func testChangesOutsideTheDictatedSpanTeachNothingButKeepWatching() async {
+        let target = original(value: "Before:  after", location: 8)
+        let outside = await run([field("Before: Please call Nora after"), field("Changed: Please call Nora after", newElement: true)],
+                                target: target, produced: "Please call Nora")
+        XCTAssertTrue(outside.isEmpty)
+        let fixedLater = await run([field("Before: Please call Nora after"), field("Changed: Please call Nora after", newElement: true),
+                                    field("Changed: Please call Zelvoriax after", newElement: true)],
+                                   target: target, produced: "Please call Nora")
+        XCTAssertEqual(fixedLater.first?.replacement, "Zelvoriax")
+        XCTAssertEqual(fixedLater.count, 1)
+    }
+
+    func testATerminalThatRenamesItsWindowStillLearns() async {
+        var renamed = anchor()
+        renamed.windowTitle = "building"
+        let result = await run([field("> Please open Thor now", anchor: renamed), field("> Please open Thaw now", anchor: renamed)],
+                               target: original(value: "> ", location: 2), produced: "Please open Thor now")
+        XCTAssertEqual(result, [LearningCandidate(produced: "Thor", replacement: "Thaw", reason: "capitalized")])
+    }
+
+    func testARenamedWindowWithoutTheDictatedWordsEndsTheWatch() async {
+        var renamed = anchor()
+        renamed.windowTitle = "Other conversation"
+        let result = await run([field("Please open Thor now"), field("Something else", anchor: renamed),
+                                field("Please open Thaw now")], produced: "Please open Thor now")
         XCTAssertTrue(result.isEmpty)
+    }
+
+    func testAFieldThatOnlyBecomesReadableLaterIsRecoveredBesideOtherText() async {
+        let missing = TargetSnapshot(bundleID: "fixture.app", element: nil, value: nil, selectedText: nil, selectedRange: nil)
+        let result = await run([nil, nil, nil, field("Hi there. Please open Thor now", newElement: true),
+                                field("Hi there. Please open Thaw now", newElement: true)],
+                               target: missing, produced: "Please open Thor now", noAnchor: true)
+        XCTAssertEqual(result.first?.replacement, "Thaw")
+        let unrelated = await run([field("Search for Thaw now", newElement: true)],
+                                  target: missing, produced: "Please open Thor now", noAnchor: true)
+        XCTAssertTrue(unrelated.isEmpty)
+    }
+
+    func testSendingRightAfterTheFixStillLearns() async {
+        let reader = ScriptedCorrectionFields(anchor: anchor(), observations: [
+            field("Please open Thor now"), field("Please open Thaw now"), field("Please open Thaw now"), field("")])
+        let watcher = EditWatcher(inserter: reader, interval: .milliseconds(3), duration: .milliseconds(400), stability: .seconds(5))
+        var found: [LearningCandidate] = []
+        watcher.start(rowID: 1, produced: "Please open Thor now", target: original(), knownTerms: []) { candidate, _, _ in
+            found.append(candidate)
+        }
+        try? await Task.sleep(for: .milliseconds(200))
+        watcher.cancel()
+        XCTAssertEqual(found.map(\.replacement), ["Thaw"])
+    }
+
+    func testRewordingIsNotLearnedAndOrdinaryLookalikesAskFirst() async {
+        let reworded = await run([field("See you on Monday then"), field("See you on Tuesday then")], produced: "See you on Monday then")
+        XCTAssertTrue(reworded.isEmpty)
+        let lookalike = await run([field("It came form there"), field("It came from there")], produced: "It came form there")
+        XCTAssertEqual(lookalike.first?.automatic, false)
+    }
+
+    func testSpanIsFoundInWrappedAndDecoratedText() {
+        let produced = "Open the Thor app, and then close it."
+        let screen = "\u{2502} > Open the Thaw app, \u{2502}\n\u{2502}   and then close it.   \u{2502}\n  ? for shortcuts"
+        XCTAssertEqual(EditedSpan.find(produced: produced, in: screen),
+                       EditedSpan.Match(text: "Open the Thaw app, and then close it.", kept: 7, unchanged: false))
+        XCTAssertEqual(EditedSpan.find(produced: produced, in: "x " + produced + " more")?.unchanged, true)
+        XCTAssertNil(EditedSpan.find(produced: produced, in: "Nothing of that here"))
+        XCTAssertNil(EditedSpan.find(produced: "Nora", in: "Zelvoriax"))
+        XCTAssertEqual(EditedSpan.find(produced: "Check the super base logs", in: "Check the Supabase logs")?.text, "Check the Supabase logs")
+        // The next word on a screen is not a correction of a deleted last word.
+        XCTAssertNil(EditedSpan.find(produced: "Please open Thor", in: "Please open shortcuts menu"))
+        XCTAssertEqual(EditedSpan.find(produced: "Please open Thor", in: "Please open Thaw menu")?.text, "Please open Thaw")
+        // Two different fixes of the same words cannot be told apart.
+        XCTAssertNil(EditedSpan.find(produced: "Please open Thor now", in: "Please open Thaw now. Please open Thob now"))
+    }
+
+    func testJudgeSeparatesNamesLookalikesAndRewording() {
+        let words: Set<String> = ["thaw", "Thaw", "monday", "Monday", "Tuesday", "great", "Great", "good", "Good",
+                                  "from", "form", "updated", "update", "claude", "Claude", "cloud"]
+        func verdict(_ heard: String, _ now: String, start: Bool = false) -> CorrectionJudge.Verdict {
+            CorrectionJudge.verdict(heard: heard, replacement: now, startsSentence: start) { words.contains($0) }
+        }
+        XCTAssertEqual(verdict("Thor", "Thaw"), .learn)
+        XCTAssertEqual(verdict("Thor", "Thaw", start: true), .learn)
+        XCTAssertEqual(verdict("Quinn", "Qwen"), .learn)
+        XCTAssertEqual(verdict("cloud", "Claude"), .learn)
+        XCTAssertEqual(verdict("Monday", "Tuesday"), .ignore)
+        XCTAssertEqual(verdict("Good", "Great", start: true), .ignore)
+        XCTAssertEqual(verdict("form", "from"), .ask)
+        XCTAssertEqual(verdict("update", "updated"), .ignore)
+        XCTAssertEqual(verdict("10", "12"), .ignore)
+        XCTAssertTrue(CorrectionJudge.startsSentence("Thaw", in: "Done. Thaw it"))
+        XCTAssertFalse(CorrectionJudge.startsSentence("Thaw", in: "Open Thaw, please"))
     }
 
     func testAnchorRequiresWindowRoleAndPositionAndRejectsDuplicateIDsElsewhere() {
