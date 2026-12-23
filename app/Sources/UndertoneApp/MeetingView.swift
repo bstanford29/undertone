@@ -640,6 +640,8 @@ struct MeetingView: View {
                 .onChange(of: notesDraft) { _, value in meetings.updateNotes(value) }
         }
         .font(.system(size: 17))
+        // The text view insets its text by 5 points. This lines it up with the title.
+        .padding(.leading, -5)
     }
 
     private func startEditing(_ target: Editing, _ session: MeetingSession) {
