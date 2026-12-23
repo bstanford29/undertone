@@ -16,12 +16,11 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 import yaml
 
-from . import config as settings, dictionary, history, learning, meeting, meeting_ask, removed
-from .cleanup import SPOKEN_KINDS, OllamaModelNotFoundError
+from . import config as settings, dictionary, history, learning, meeting, meeting_ask, removed, review
+from .cleanup import SPOKEN_KINDS, OllamaModelNotFoundError, local_ollama_url
 
 logger = logging.getLogger("undertone.server")
 
@@ -159,13 +158,6 @@ def optional_text(r: dict, key: str, limit: int) -> str | None:
     return value
 
 
-def local_ollama_url(url: str) -> bool:
-    if not isinstance(url, str):
-        return False
-    parsed = urlparse(url)
-    return parsed.scheme == "http" and parsed.hostname in {"localhost", "127.0.0.1", "::1"}
-
-
 # Successful history insert_mode values, plus the bare legacy "failed" (no
 # reason recorded) and "skipped" (row created before insertion is attempted).
 INSERT_MODES = {"ax", "type", "failed", "skipped"}
@@ -197,11 +189,19 @@ class Engine:
         self.transcriber = None
         self._live: tuple[str, Any] | None = None
         self._meetings: meeting.MeetingService | None = None
+        self._last_meeting_op = float("-inf")
+        self.reviewer = review.Reviewer(self._in_use)
         self.whisper_status = "loading"
         self.cleanup_status = "loading"
         # The High model loads on first use, so it starts cold, not loading.
         self.high_status = "cold"
         self.error = None
+
+    def _in_use(self) -> bool:
+        """True while someone dictates or records a meeting. The review waits then."""
+        live = self._live
+        now = time.monotonic()
+        return (live is not None and now - live[1].last_activity < 60) or now - self._last_meeting_op < 180
 
     @property
     def meetings(self) -> meeting.MeetingService:
@@ -290,11 +290,18 @@ class Engine:
                     "model": cfg["cleanup_model"], "error_message": self.error,
                     "high": self.high_status, "high_model": cfg.get("cleanup_high_model"),
                     "keep_alive": str(cfg.get("ollama_keep_alive", "60m"))}
-        if isinstance(r.get("op"), str) and r["op"].startswith(("learning.", "learned.", "speech.")):
+        if isinstance(r.get("op"), str) and r["op"].startswith(("learning.", "learned.", "speech.", "review.")):
             # These operations use their own local lock and do not need either
             # model, so recovery remains available during model warm-up.
             return self._dispatch(r, emit=emit)
+        if r.get("op") in {"clean", "clean.stream", "transcribe", "command", "dictation.start"}:
+            self.reviewer.step_aside()
         if isinstance(r.get("op"), str) and r["op"].startswith("meeting."):
+            if r["op"] in {"meeting.start", "meeting.chunk", "meeting.end", "meeting.summarize"}:
+                self._last_meeting_op = time.monotonic()
+            if r["op"] in {"meeting.ask", "meeting.catchup", "meeting.followup"}:
+                # They wait for the larger model, which the review may be using.
+                self.reviewer.step_aside()
             # MeetingService owns session serialization. Only in-process Whisper
             # takes the model lock; long Ollama summaries must not block dictation.
             with self.lock:
@@ -550,7 +557,8 @@ class Engine:
         if op == "config.update":
             changes = r.get("config")
             booleans = {"sounds", "whisper_mode", "toggle_mode", "streaming", "pill_persistent", "stream_insert",
-                        "double_tap_lock", "learn_from_corrections", "live_dictation", "tidy_speech"}
+                        "double_tap_lock", "learn_from_corrections", "live_dictation", "tidy_speech",
+                        "nightly_review"}
             allowed = booleans | {"cleanup_level", "hold_key", "obsidian_vault_path", "pill_edge", "pill_offset",
                                   "app_prompt_variants", "keep_spoken"}
             if not isinstance(changes, dict) or set(changes) - allowed:
@@ -801,6 +809,11 @@ class Engine:
         if op in {"learned.add", "learned.ignore", "learned.never_ask"}:
             action = op.removeprefix("learned.")
             return learning.act(r.get("suggestion_id"), action)
+        if op == "review.list":
+            return {**review.learned(), "running": self.reviewer.running,
+                    "enabled": settings.load_config()["nightly_review"]}
+        if op == "review.now":
+            return {"started": self.reviewer.start_now()}
         if op == "speech.removed":
             with history._connect() as db:
                 return removed.summary(db, r.get("days", 7), settings.load_config()["keep_spoken"])
@@ -968,7 +981,9 @@ def _serve_owned(path: Path) -> None:
         os.umask(previous)
     try:
         threading.Thread(target=engine.warm, daemon=True).start()
+        engine.reviewer.start()
         server.serve_forever()
     finally:
+        engine.reviewer.stop()
         server.server_close()
         path.unlink(missing_ok=True)

@@ -246,6 +246,20 @@ Delete is explicit:
 
 The response is `{"id":13,"deleted":1}`. There is no automatic history deletion operation.
 
+## The nightly review
+
+```json
+{"id":30,"op":"review.list"}
+{"id":30,"enabled":true,"running":false,"last_review":{"finished_at":1797993336.0,"outcome":"found","studied":46,"found":2},"items":[{"heard":"Valora","term":"Velora","learned_at":1797993336.0,"reason":"review"}]}
+{"id":31,"op":"review.now"}
+```
+
+Once a day, when the Mac is plugged in and has been idle for 15 minutes, a larger local model reads new dictations (`engine/undertone/review.py`) and looks for misheard names and terms. Older dictations follow, up to 400 a night, until all have been read. It stops as soon as someone dictates, records a meeting, or asks about one. `nightly_review` in the config turns it off.
+
+The review changes nothing by itself. What it finds appears in `learned.list` with the reason `review` and waits for `learned.add`, `learned.ignore` or `learned.never_ask`. A fix the user ignored is not suggested by a review again.
+
+`items` holds every learned word fix in the dictionary, newest first. Remove one with `dictionary.remove_correction`. `reason` is `review`, `edit` (the user fixed it), or `dictionary` (no record of when, so `learned_at` is null). `last_review` is null before the first review; `outcome` is `found`, `nothing_new`, `interrupted`, or `error`. `review.now` starts a review without the idle and power checks and returns `{"started":false}` when one is running.
+
 ## What cleanup took out
 
 ```json

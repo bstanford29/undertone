@@ -428,6 +428,13 @@ def mentions_correction(text: str) -> bool:
     return bool(_SHORT_CORRECTION_RE.search(" ".join(_correction_words(text))))
 
 
+def local_ollama_url(url: str) -> bool:
+    if not isinstance(url, str):
+        return False
+    parsed = urllib.parse.urlparse(url)
+    return parsed.scheme == "http" and parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+
+
 def tidy_enabled(config: dict[str, Any]) -> bool:
     """True when the brain-dump tidy pass is on (the default)."""
     return config.get("tidy_speech", True) is not False

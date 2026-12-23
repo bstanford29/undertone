@@ -407,6 +407,25 @@ class ServerTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 self.engine.dispatch(bad)
 
+    def test_the_review_lists_learned_fixes_and_starts_on_request(self):
+        dictionary.set_correction('Prea', 'Priya')
+        listed = self.engine.dispatch({'op': 'review.list'})
+        self.assertEqual((listed['enabled'], listed['running'], listed['last_review']), (True, False, None))
+        self.assertEqual(listed['items'], [
+            {'heard': 'Prea', 'term': 'Priya', 'learned_at': None, 'reason': 'dictionary'},
+        ])
+        with patch.object(self.engine.reviewer, 'start_now', return_value=True):
+            self.assertEqual(self.engine.dispatch({'op': 'review.now'}), {'started': True})
+        with self.assertRaises(ValueError):
+            self.engine.dispatch({'op': 'config.update', 'config': {'nightly_review': 'yes'}})
+
+    def test_the_review_steps_aside_for_dictation_and_meeting_questions(self):
+        for op in ('clean', 'dictation.start', 'meeting.ask', 'meeting.catchup'):
+            with self.subTest(op=op), patch.object(self.engine.reviewer, 'step_aside') as aside, \
+                    patch.object(self.engine, '_dispatch', return_value={}):
+                self.engine.dispatch({'op': op})
+                aside.assert_called_once()
+
     def test_dictionary_add_supersedes_auto_learning_action(self):
         row_id = self.engine.dispatch({
             'op': 'history.record', 'raw_text': 'Valora', 'clean_text': 'Valora',
