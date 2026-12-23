@@ -5,7 +5,7 @@ Read `docs/PLAN.md` first. It is the build brief. `docs/mockups.html` is the UI 
 ## Rules
 
 - Dictation never writes the clipboard. Insertion types keystrokes; the Accessibility API is only for command-mode replace and undo. Paste stays off.
-- Never drop content. The 60% word-count guard is not optional.
+- Never drop content. The 60% word-count guard is not optional. One exception, approved by Brandon on 2026-12-23: words the speaker takes back out loud ("Tuesday, no wait, Wednesday") do not count, but at least 40% of what was heard must remain.
 - Nothing leaves the machine. Localhost Ollama only.
 - `bench/private_eval/` is private data. Never print its text in logs, reports, or commits. It is gitignored; keep it that way.
 - One GitHub issue per phase. Work on a branch named `phase-N-short-name`. A PR states the proof it ran.
