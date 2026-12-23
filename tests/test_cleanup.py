@@ -524,6 +524,30 @@ class TidySpeechTests(unittest.TestCase):
         self.assertIn("false starts", captured["system"])
         self.assertIn("self-corrections", captured["system"])
 
+    def test_guard_allows_words_the_speaker_took_back(self):
+        kept = (
+            ("so um send the report on Tuesday no wait Wednesday", "Send the report on Wednesday."),
+            ("put it in the shared drive. Scratch that. Put it in the team folder in Notion", "Put it in the team folder in Notion."),
+        )
+        blocked = (
+            # Content went missing with the correction: under 40% of what was heard.
+            ("call Priya about the invoices I mean it is urgent so do it today", "Do it today."),
+            ("email Sam the forecast and the budget and ask about the invoices no wait ask about the receipts", "Ask about the receipts."),
+            # The correction stayed, other words went.
+            ("call Priya and Sam about it no wait Wednesday works for all of us", "No wait, Wednesday works for us."),
+            # No correction was spoken.
+            ("send the report to the whole team on Tuesday morning please", "Send the report Tuesday."),
+        )
+        for clean in (cleanup.clean_result, cleanup.stream_clean_result):
+            for (raw, answer), fires in [(pair, False) for pair in kept] + [(pair, True) for pair in blocked]:
+                with self.subTest(clean=clean.__name__, raw=raw), \
+                        patch.object(cleanup, "_call_ollama", return_value=answer), \
+                        patch.object(cleanup, "_stream_ollama", side_effect=lambda *a, **k: iter([answer])):
+                    result = clean(raw, "medium", {}, cfg(tidy_speech=True, cleanup_fallback_model=""))
+                    self.assertEqual(result["guard_fired"], fires)
+                    if not fires:
+                        self.assertEqual(result["clean_text"], answer)
+
     def test_guard_counts_every_word_heard(self):
         # Fourteen words heard, fillers included; three words is far under 60%.
         def fake_call(system, raw, model, url, keep_alive, num_ctx=None):

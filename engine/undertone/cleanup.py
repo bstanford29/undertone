@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import difflib
 import json
 import logging
 import math
@@ -156,6 +157,9 @@ FILLER_SOUNDS = re.compile(
 )
 
 MIN_LENGTH_RATIO = 0.6
+# With a spoken correction, see _model_kept_enough.
+MIN_CORRECTED_RATIO = 0.4
+MAX_TAKEN_BACK_WORDS = 8
 # A transcript over this many words is cleaned in pieces of about
 # PIECE_WORDS whole sentences. In one call over a long note the model nearly
 # copies the text (most fillers and repeats survive), the call comes close to
@@ -495,6 +499,45 @@ def _ratio_ok(output: str, raw_word_count: int) -> bool:
     if raw_word_count == 0:
         return not output.split()
     return len(output.split()) >= raw_word_count * MIN_LENGTH_RATIO
+
+
+def _taken_back_words(heard: str, output: str) -> int:
+    """Words the speaker took back out loud and the model removed.
+
+    Counts only a removed run that holds a spoken correction ("no wait",
+    "scratch that"): the phrase itself and at most ``MAX_TAKEN_BACK_WORDS``
+    words around it. Anything else that went missing is not excused.
+    """
+    heard_words, output_words = _correction_words(heard), _correction_words(output)
+    matcher = difflib.SequenceMatcher(None, heard_words, output_words, autojunk=False)
+    total = 0
+    for tag, start, end, _, _ in matcher.get_opcodes():
+        if tag not in ("delete", "replace"):
+            continue
+        phrase = _SHORT_CORRECTION_RE.search(" ".join(heard_words[start:end]))
+        if phrase is not None:
+            size = len(phrase.group().split())
+            total += size + min(end - start - size, MAX_TAKEN_BACK_WORDS)
+    return total
+
+
+def _model_kept_enough(
+    model_text: str, typed_text: str, heard: str, raw_word_count: int, level: str, config: dict[str, Any]
+) -> bool:
+    """The 60% guard, with room for words the speaker took back out loud.
+
+    "Send it Tuesday, no wait, Wednesday" loses half its words when it is
+    cleaned right. Those words do not count against the 60%, but the text must
+    still hold ``MIN_CORRECTED_RATIO`` of everything heard.
+    """
+    if _kept_enough(model_text, typed_text, raw_word_count):
+        return True
+    if not applies_self_corrections(level, config) or not mentions_correction(heard):
+        return False
+    floor = raw_word_count * MIN_CORRECTED_RATIO
+    if min(len(model_text.split()), len(typed_text.split())) < max(floor, 1):
+        return False
+    return _kept_enough(model_text, typed_text, raw_word_count - _taken_back_words(heard, model_text))
 
 
 def _kept_enough(model_text: str, typed_text: str, raw_word_count: int) -> bool:
@@ -954,7 +997,7 @@ def clean_result(
     primary_expanded = _context_expanded(primary, context, model_word_count)
     primary_model_text = primary
     primary = _postprocess(primary, dictionary)
-    primary_short = not _kept_enough(primary_model_text, primary, raw_word_count)
+    primary_short = not _model_kept_enough(primary_model_text, primary, heard, raw_word_count, level, config)
     if not primary_short and not primary_expanded:
         return _result_dict(primary, primary_model, level, False, False, False)
 
@@ -1058,7 +1101,7 @@ def stream_clean_result(
 
     def fallback_from_primary(primary_raw: str) -> dict[str, Any]:
         primary = _postprocess(primary_raw, dictionary)
-        primary_short = not _kept_enough(primary_raw, primary, raw_word_count)
+        primary_short = not _model_kept_enough(primary_raw, primary, heard, raw_word_count, level, config)
         result = _fallback_after_primary(
             stripped, raw_word_count, level, dictionary, system_prompt, validated,
             primary, primary_model, fallback_model, ollama_url, keep_alive, num_ctx,
@@ -1090,7 +1133,7 @@ def stream_clean_result(
         # including the strip that `_call_ollama` applies.
         whole = accumulated.strip()
         primary = _postprocess(whole, dictionary)
-        primary_short = not _kept_enough(whole, primary, raw_word_count)
+        primary_short = not _model_kept_enough(whole, primary, heard, raw_word_count, level, config)
         primary_expanded = _context_expanded(whole, validated, model_word_count)
         if not primary_short and not primary_expanded:
             result = _result_dict(primary, primary_model, level, False, False, False)
