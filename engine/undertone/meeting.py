@@ -777,7 +777,7 @@ class MeetingService:
         destination = Path(note_path)
         if destination.is_symlink() or not destination.is_file():
             return
-        session["chunks"] = meeting_notes.by_voice(self._all_chunks(session_id), session["voice_names"])
+        session["chunks"] = self._all_chunks(session_id)
         self._atomic_write(destination, self._note_text(session, session.get("summary") or ""))
 
     @staticmethod
@@ -801,7 +801,8 @@ class MeetingService:
             "## Transcript",
             "",
         ]
-        for chunk in sorted(session["chunks"], key=lambda item: (item["offset_s"], item["seq"])):
+        chunks = meeting_notes.by_voice(session["chunks"], session.get("voice_names") or {})
+        for chunk in sorted(chunks, key=lambda item: (item["offset_s"], item["seq"])):
             lines.append(f"[{clock_time(chunk['offset_s'])}] **{chunk['speaker']}**: {chunk['text'] or ''}")
         return "\n".join(lines) + "\n"
 

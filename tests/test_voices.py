@@ -122,6 +122,19 @@ class MeetingVoiceTests(MeetingFixture):
         self.assertIn("Priya: Can you send it? Others: Yes,", prompt)
         self.assertEqual(next(u for u in units if u["seq"] == 0)["quote"], "Can you send it? Yes, today.")
 
+    def test_a_first_export_after_naming_has_the_names(self):
+        service, session_id = self.voiced()
+        service.find_voices(session_id)
+        service.name_voice(session_id, 1, "Priya")
+        vault = Path(self.temporary.name) / "vault"
+        vault.mkdir()
+        note = Path(service.end(session_id, vault_path=vault)["note_path"])
+        for _ in range(2):
+            text = note.read_text(encoding="utf-8")
+            self.assertEqual(text.count("**Priya**: Can you send it?"), 1)
+            self.assertEqual(text.count("**Voice 2**: Yes, today."), 1)
+            service.update(session_id, title="Renamed")
+
     def test_nothing_changes_without_voices(self):
         chunk = {"seq": 0, "offset_s": 0.0, "duration_s": 5.0, "speaker": "others", "text": "Hi."}
         self.assertEqual(meeting_notes.by_voice([chunk], {}), [chunk])
