@@ -46,6 +46,11 @@ class SplitTests(unittest.TestCase):
         parts = voices.split_text("a1 b2 c3 d4", [(0, 1, 1), (1, 2, 2), (2, 4, 1)], heard, 4.0)
         self.assertEqual([p["voice"] for p in parts], [1])
 
+    def test_a_last_word_timed_through_the_pause_stays_with_its_speaker(self):
+        heard = words(("learned", 0, 1), ("from", 1, 5), ("okay", 5, 5.4), ("and", 5.4, 5.8))
+        parts = voices.split_text("learned from. Okay. And", [(0, 1.5, 1), (2.5, 6, 2)], heard, 6.0)
+        self.assertEqual([p["text"] for p in parts], ["learned from.", "Okay. And"])
+
     def test_unclear_audio_gives_no_parts(self):
         self.assertEqual(voices.split_text("hello", [], [], 3.0), [])
 

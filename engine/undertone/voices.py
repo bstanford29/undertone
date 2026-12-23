@@ -41,6 +41,9 @@ SAME_VOICE_THRESHOLD = 0.8
 # Less than this in a whole meeting is a cough or crosstalk, not a person.
 MIN_VOICE_SECONDS = 2.0
 MAX_VOICES = 12
+# A last word is timed through the pause after it, which can reach into the next
+# person. Only its first half second says who spoke it.
+MAX_WORD_SECONDS = 0.5
 MAX_AUDIO_SECONDS = 4 * 3600.0
 # Quiet put between pieces that were not recorded back to back.
 _GAP_SECONDS = 0.6
@@ -149,7 +152,7 @@ def split_text(text: str, spans: list[tuple[float, float, int]], words: list[Any
         longest = max(voices, key=lambda v: sum(b - a for a, b, voice in spans if voice == v))
         return [{"voice": longest, "start": 0.0, "end": duration, "text": text}]
     times = _token_times(tokens, words, duration)
-    chosen = [_voice_at((a + b) / 2, spans) for a, b in times]
+    chosen = [_voice_at((a + min(b, a + MAX_WORD_SECONDS)) / 2, spans) for a, b in times]
     parts: list[dict[str, Any]] = []
     for token, voice, (start, end) in zip(tokens, _without_blips(chosen), times):
         if parts and parts[-1]["voice"] == voice:
