@@ -195,4 +195,11 @@ final class MeetingPageTests: XCTestCase {
         XCTAssertEqual(days.map(\.title), ["Now", "Today", "Yesterday"])
         XCTAssertEqual(days.last?.sessions.map(\.id), ["b", "c"])
     }
+
+    func testWaitingAudioKeepsTheRetryAfterItsErrorIsGone() {
+        XCTAssertNotNil(MeetingView.problemText(error: nil, pendingCount: 2, isBusy: false))
+        XCTAssertEqual(MeetingView.problemText(error: "No connection", pendingCount: 2, isBusy: false), "No connection")
+        XCTAssertNil(MeetingView.problemText(error: nil, pendingCount: 2, isBusy: true), "waiting audio is normal while recording")
+        XCTAssertNil(MeetingView.problemText(error: nil, pendingCount: 0, isBusy: false))
+    }
 }
