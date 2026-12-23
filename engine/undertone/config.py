@@ -62,9 +62,16 @@ DEFAULTS: dict[str, Any] = {
     "pill_persistent": True,
     "pill_edge": "bottom",
     "pill_offset": 0.5,
+    "pill_style": "glow",
+    "pill_size": "medium",
+    "pill_color": "cyan",
 }
 
 VALID_PILL_EDGES = {"bottom", "top", "left", "right"}
+# The raw values of PillStyle, PillSize, and PillTint in the app.
+VALID_PILL_STYLES = {"glow", "drop", "shutter", "lit", "ripple", "tab", "dot", "trace", "bars", "classic"}
+VALID_PILL_SIZES = {"small", "medium", "large"}
+VALID_PILL_COLORS = {"cyan", "plain", "blue"}
 
 MAX_APP_VARIANTS = 50
 MAX_APP_ID_CHARS = 300
@@ -110,6 +117,13 @@ def load_config() -> dict[str, Any]:
         config["cleanup_level"] = DEFAULTS["cleanup_level"]
     if config.get("pill_edge") not in VALID_PILL_EDGES:
         config["pill_edge"] = DEFAULTS["pill_edge"]
+    for key, choices in (
+        ("pill_style", VALID_PILL_STYLES),
+        ("pill_size", VALID_PILL_SIZES),
+        ("pill_color", VALID_PILL_COLORS),
+    ):
+        if not isinstance(config.get(key), str) or config[key] not in choices:
+            config[key] = DEFAULTS[key]
     try:
         offset = float(config.get("pill_offset", DEFAULTS["pill_offset"]))
     except (TypeError, ValueError):

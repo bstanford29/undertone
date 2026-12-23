@@ -227,6 +227,20 @@ struct SettingsScreen: View {
 
     @ViewBuilder
     private var pill: some View {
+        PillStylePicker(selection: model.pillStyle, tint: model.pillTint) { model.setPillStyle($0) }
+            .padding(.top, 6)
+            .padding(.bottom, 10)
+        // Classic is the original pill, which has one size and one color.
+        if model.pillStyle != .classic {
+            row("Size") {
+                ThemeSegments(label: "Pill size", options: PillSize.allCases.map { (value: $0, title: $0.title) },
+                              selection: model.pillSize, select: { model.setPillSize($0) })
+            }
+            row("Color") {
+                ThemeSegments(label: "Pill color", options: PillTint.allCases.map { (value: $0, title: $0.title) },
+                              selection: model.pillTint, select: { model.setPillTint($0) })
+            }
+        }
         row("Sits at the") {
             ThemeSegments(label: "Pill position",
                           options: [(value: PillEdge.bottom, title: "Bottom"), (value: .top, title: "Top"),

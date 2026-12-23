@@ -591,13 +591,16 @@ class Engine:
                         "double_tap_lock", "learn_from_corrections", "live_dictation", "tidy_speech",
                         "nightly_review"}
             allowed = booleans | {"cleanup_level", "hold_key", "obsidian_vault_path", "pill_edge", "pill_offset",
-                                  "app_prompt_variants", "keep_spoken"}
+                                  "app_prompt_variants", "keep_spoken", "pill_style", "pill_size", "pill_color"}
             if not isinstance(changes, dict) or set(changes) - allowed:
                 raise ValueError("Unsupported settings")
             for key, choices in (
                 ("cleanup_level", settings.VALID_CLEANUP_LEVELS),
                 ("hold_key", settings.VALID_HOLD_KEYS),
                 ("pill_edge", settings.VALID_PILL_EDGES),
+                ("pill_style", settings.VALID_PILL_STYLES),
+                ("pill_size", settings.VALID_PILL_SIZES),
+                ("pill_color", settings.VALID_PILL_COLORS),
             ):
                 if key in changes and changes[key] not in choices:
                     raise ValueError("Invalid setting")
