@@ -1462,7 +1462,7 @@ final class ProtocolTests: XCTestCase {
     }
 
     func testLearnedFixesMergesSortsCaseInsensitivelyAndMarksContextPairs() {
-        let fixes = DictionaryView.learnedFixes(
+        let fixes = WordsScreen.learnedFixes(
             corrections: [
                 "Olama": "Ollama",
                 "north wind": "Northwind",
@@ -1479,9 +1479,9 @@ final class ProtocolTests: XCTestCase {
             LearnedFix(heard: "Olama", term: "Ollama", fitsSentenceOnly: false),
         ])
         XCTAssertEqual(fixes.map(\.id), ["direct Avry", "context Cash", "direct north wind", "direct Olama"])
-        XCTAssertEqual(DictionaryView.learnedFixes(corrections: [:], contextCorrections: [:]), [])
+        XCTAssertEqual(WordsScreen.learnedFixes(corrections: [:], contextCorrections: [:]), [])
         // The same heard text in both maps is two rows, and the list can tell them apart.
-        let both = DictionaryView.learnedFixes(corrections: ["cash": "Kash"], contextCorrections: ["cash": "Kash"])
+        let both = WordsScreen.learnedFixes(corrections: ["cash": "Kash"], contextCorrections: ["cash": "Kash"])
         XCTAssertEqual(both.count, 2)
         XCTAssertEqual(Set(both.map(\.id)).count, 2)
     }

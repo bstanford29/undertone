@@ -1,276 +1,190 @@
 import AppKit
 import SwiftUI
 
+/// The things macOS has to allow, in the order Undertone asks for them.
+enum SetupStep: Equatable {
+    case microphone
+    case accessibility
+    case inputMonitoring
+    case globeKey
+    case tryIt
+
+    /// The first thing still missing, or trying it out when nothing is.
+    static func current(_ permissions: PermissionSnapshot, globeKeyNeedsChange: Bool) -> SetupStep {
+        if !permissions.microphoneGranted { return .microphone }
+        if !permissions.accessibilityGranted { return .accessibility }
+        if !permissions.inputMonitoringGranted { return .inputMonitoring }
+        return globeKeyNeedsChange ? .globeKey : .tryIt
+    }
+
+    var number: Int? {
+        switch self {
+        case .microphone: return 1
+        case .accessibility: return 2
+        case .inputMonitoring: return 3
+        case .globeKey: return 4
+        case .tryIt: return nil
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .microphone: return "Let Undertone hear you"
+        case .accessibility: return "Let it type for you"
+        case .inputMonitoring: return "Let it notice the fn key"
+        case .globeKey: return "Give the fn key one job"
+        case .tryIt: return "Hold fn and say hello"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .microphone: return "It listens only while you hold the key, or while you record a meeting."
+        case .accessibility: return "Your words go straight into whatever app you\u{2019}re using. macOS calls this Accessibility."
+        case .inputMonitoring: return "So you can talk from any app. macOS calls this Input Monitoring."
+        case .globeKey: return "Right now a tap on fn also opens emoji or another macOS action. This turns that off, and Settings can put it back."
+        case .tryIt: return "Let go when you\u{2019}re done. That\u{2019}s the whole app."
+        }
+    }
+
+    /// `--setup-step accessibility` pins one step for a preview capture.
+    static func preview(arguments: [String] = ProcessInfo.processInfo.arguments) -> SetupStep {
+        guard let index = arguments.firstIndex(of: "--setup-step"),
+              arguments.indices.contains(index + 1) else { return .microphone }
+        switch arguments[index + 1].lowercased() {
+        case "accessibility": return .accessibility
+        case "input": return .inputMonitoring
+        case "globe": return .globeKey
+        case "try": return .tryIt
+        default: return .microphone
+        }
+    }
+}
+
+/// First launch: one thing at a time. Each step moves on by itself once macOS
+/// reports the permission.
 @MainActor
 struct SetupView: View {
     @EnvironmentObject private var model: AppModel
-    @State private var showTroubleshooting = false
-    @State private var globeKeyValue: Int? = GlobeKeySetting.current()
-    @State private var globeKeyHasStoredPreviousValue = UserDefaults.standard.object(
-        forKey: GlobeKeySetting.previousValueDefaultsKey
-    ) != nil
+    @State private var globeKeyNeedsChange = GlobeKeySetting.needsChange
+    @State private var startRowID: Int?
+    @State private var openedSettings = false
+
+    private var step: SetupStep {
+        model.previewMode ? .preview()
+            : .current(model.permissionSnapshot, globeKeyNeedsChange: globeKeyNeedsChange)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Set up Undertone")
-                        .font(.title2.bold())
-                    Text(model.permissionSnapshot.dictationReady
-                         ? "Required dictation permissions are enabled."
-                         : "Grant the permissions below to enable local dictation.")
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button("Refresh") { model.refreshPermissions() }
+        let step = self.step
+        ScrollView {
+            VStack(spacing: 0) {
+                WaveMark(height: 96)
+                    .padding(.bottom, 44)
+                Text(step.number.map { "Step \($0) of 4" } ?? "You\u{2019}re set")
+                    .font(Theme.label)
+                    .foregroundStyle(Theme.secondary)
+                Text(step.title)
+                    .font(.system(size: 34, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.top, 8)
+                Text(step.detail)
+                    .font(Theme.reading)
+                    .lineSpacing(4)
+                    .foregroundStyle(Theme.secondary)
+                    .padding(.top, 10)
+                if step == .tryIt { heardBox.padding(.top, 24) }
+                actions(step).padding(.top, 28)
+                if openedSettings, step == .accessibility || step == .inputMonitoring { troubleshooting }
             }
-
-            GroupBox("Dictation") {
-                VStack(alignment: .leading, spacing: 12) {
-                    permissionRow(
-                        title: "Microphone",
-                        detail: "Keeps your recordings on this Mac.",
-                        granted: model.permissionSnapshot.microphoneGranted,
-                        actionTitle: microphoneActionTitle,
-                        action: microphoneAction
-                    )
-                    Divider()
-                    permissionRow(
-                        title: "Accessibility",
-                        detail: "Reads the focused text field and inserts without using the clipboard.",
-                        granted: model.permissionSnapshot.accessibilityGranted,
-                        actionTitle: "Open Settings",
-                        action: { openPrivacyPane("Privacy_Accessibility") }
-                    )
-                    Divider()
-                    permissionRow(
-                        title: "Input Monitoring",
-                        detail: "Listens for the fn or F13 hold key.",
-                        granted: model.permissionSnapshot.inputMonitoringGranted,
-                        actionTitle: "Open Settings",
-                        action: { openPrivacyPane("Privacy_ListenEvent") }
-                    )
-                    Divider()
-                    globeKeyCard
-                }
-                .padding(.top, 4)
-            }
-
-            GroupBox("Meeting notes (optional)") {
-                if #available(macOS 14.4, *) {
-                    HStack(spacing: 12) {
-                        Image(systemName: "speaker.wave.2")
-                            .foregroundStyle(.secondary)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("System audio").font(.headline)
-                            Text("Audio-only access is checked when you start a meeting. macOS may ask you to allow it once. No screen or video is captured.")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button("Open Meetings") { model.showApp(.meetings) }
-                    }
-                } else {
-                    permissionRow(
-                        title: "Screen Recording",
-                        detail: "Required by older macOS versions to capture meeting audio. No video is saved.",
-                        granted: model.permissionSnapshot.screenRecordingGranted,
-                        actionTitle: "Open Settings",
-                        action: { openPrivacyPane("Privacy_ScreenCapture") }
-                    )
-                }
-            }
-
-            GroupBox("Engine") {
-                HStack {
-                    Image(systemName: engineIsReady ? "checkmark.circle.fill" : "exclamationmark.circle")
-                        .foregroundStyle(engineIsReady ? .green : .orange)
-                    Text(model.engineStatusText)
-                    Spacer()
-                }
-            }
-
-            GroupBox("Global shortcuts") {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Image(systemName: model.shortcutTapActive ? "checkmark.circle.fill" : "exclamationmark.circle")
-                            .foregroundStyle(model.shortcutTapActive ? .green : .orange)
-                        Text(shortcutDiagnosticsText)
-                        Spacer()
-                    }
-                    VStack(alignment: .leading, spacing: 3) {
-                        ForEach(HotkeyMonitor.chordRoster, id: \.chord) { entry in
-                            HStack(spacing: 8) {
-                                Text(entry.chord)
-                                    .font(.caption.monospaced())
-                                    .frame(width: 44, alignment: .leading)
-                                Text(entry.action)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                            }
-                        }
-                    }
-                    HStack {
-                        Spacer()
-                        Button("Copy tap log") { model.copyHotkeyTapLog() }
-                            .buttonStyle(.link)
-                    }
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 8) {
-                Button("Permission troubleshooting") { showTroubleshooting.toggle() }
-                if showTroubleshooting {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("If a switch is already on but access is missing, remove the old Undertone entry with the minus button in System Settings, then add Undertone from your Applications folder. Turning the old switch off and on may retain its previous signature.")
-                    Text("If access still appears missing after a change, quit and reopen Undertone. On older macOS versions, Screen Recording may require a new launch.")
-                    Text("Running copy: \(Bundle.main.bundleURL.path)")
-                        .font(.caption.monospaced())
-                        .textSelection(.enabled)
-                    Text("Build: \(Bundle.main.object(forInfoDictionaryKey: "UndertoneBuildCommit") as? String ?? "Development")")
-                        .font(.caption.monospaced())
-                    Button("Quit Undertone") { if !model.previewMode { NSApp.terminate(nil) } }
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .padding(.top, 8)
-                }
-            }
-
-            Text("Hold fn or F13 to dictate. If another dictation tool is using fn, use F13 or stop that tool so both do not start at once.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            if let message = model.permissionRequestMessage {
-                Text(message)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: 520)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 24)
+            .padding(.top, 72)
+            .padding(.bottom, 48)
         }
-        .padding(24)
-        .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear {
+            startRowID = model.lastRow?.id
             model.refreshPermissions()
-            refreshGlobeKeyState()
         }
+        .onChange(of: step) { _, _ in openedSettings = false }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            refreshGlobeKeyState()
+            globeKeyNeedsChange = GlobeKeySetting.needsChange
         }
     }
 
-    /// Card for macOS's "Press globe key to" preference. A bare fn tap runs
-    /// a system action (commonly the Emoji & Symbols picker) unless this is
-    /// set to "Do Nothing", which would otherwise steal every fn-hold
-    /// dictation. Collapses to a single confirmation line once it reads 0.
     @ViewBuilder
-    private var globeKeyCard: some View {
-        if globeKeyValue == 0 {
-            HStack(spacing: 8) {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
-                Text("Globe key: Do Nothing")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        } else {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Globe key opens the emoji picker")
-                    .font(.body.weight(.semibold))
-                Text("A bare tap of fn runs a system action; Undertone needs it set to Do Nothing so fn works as the hold-to-talk key.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                HStack(spacing: 12) {
-                    Button("Set to Do Nothing") { setGlobeKeyDoNothing() }
-                    if globeKeyHasStoredPreviousValue {
-                        Button("Revert") { revertGlobeKey() }
-                    }
-                    Button("Open Keyboard Settings") { openKeyboardSettings() }
-                        .buttonStyle(.link)
-                    Spacer()
+    private func actions(_ step: SetupStep) -> some View {
+        VStack(spacing: 8) {
+            switch step {
+            case .microphone:
+                // macOS asks once. After a no, only System Settings can change it.
+                if model.permissionSnapshot.microphoneUndetermined || model.previewMode {
+                    primary("Allow microphone") { model.requestMicrophonePermission() }
+                } else {
+                    primary("Open System Settings") { openPrivacyPane("Privacy_Microphone") }
                 }
+            case .accessibility:
+                primary("Open System Settings") { openPrivacyPane("Privacy_Accessibility") }
+            case .inputMonitoring:
+                primary("Open System Settings") { openPrivacyPane("Privacy_ListenEvent") }
+            case .globeKey:
+                primary("Make fn just for talking") {
+                    guard !model.previewMode else { return }
+                    GlobeKeySetting.setDoNothing()
+                    globeKeyNeedsChange = GlobeKeySetting.needsChange
+                }
+                Button("Open Keyboard settings") { open("x-apple.systempreferences:com.apple.Keyboard-Settings.extension") }
+                    .buttonStyle(TextButtonStyle())
+            case .tryIt:
+                primary("Done") { model.appPage = .timeline }
+            }
+            if step != .tryIt {
+                Button("Not now") { model.appPage = .timeline }
+                    .buttonStyle(TextButtonStyle(color: Theme.secondary))
             }
         }
     }
 
-    private func refreshGlobeKeyState() {
-        globeKeyValue = GlobeKeySetting.current()
-        globeKeyHasStoredPreviousValue = UserDefaults.standard.object(
-            forKey: GlobeKeySetting.previousValueDefaultsKey
-        ) != nil
+    private func primary(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(title, action: action).buttonStyle(PrimaryButtonStyle(large: true))
     }
 
-    private func setGlobeKeyDoNothing() {
-        guard !model.previewMode else { return }
-        GlobeKeySetting.setDoNothing()
-        refreshGlobeKeyState()
+    /// Undertone never types into its own window, so the words it heard are
+    /// shown here instead.
+    private var heardBox: some View {
+        let row = model.lastRow
+        let words = !model.previewMode && row?.id != startRowID ? row?.preferredText : nil
+        return Text(words ?? "Your words land here")
+            .font(.system(size: 19))
+            .lineSpacing(4)
+            .foregroundStyle(words == nil ? Theme.secondary : Theme.ink)
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, minHeight: 60, alignment: .topLeading)
+            .padding(18)
+            .background(Theme.fill, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
-    private func revertGlobeKey() {
-        guard !model.previewMode else { return }
-        GlobeKeySetting.revert()
-        refreshGlobeKeyState()
-    }
-
-    private func openKeyboardSettings() {
-        guard !model.previewMode else { return }
-        guard let url = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension") else { return }
-        NSWorkspace.shared.open(url)
-    }
-
-    private var engineIsReady: Bool {
-        model.engineReady
-    }
-
-    private var shortcutDiagnosticsText: String {
-        let status = model.shortcutTapActive ? "active" : "inactive"
-        let level = " (\(model.hotkeyTapLevel))"
-        guard let lastSeen = model.lastShortcutSeen else {
-            return "Global shortcuts: \(status)\(level) · no chord seen yet"
+    private var troubleshooting: some View {
+        VStack(spacing: 8) {
+            Text("Already switched on? Remove Undertone from that list with the minus button, then add it again from Applications. An old entry can keep the wrong copy of the app.")
+            Button("Quit Undertone, then open it again") { if !model.previewMode { NSApp.terminate(nil) } }
+                .buttonStyle(TextButtonStyle())
+            Text("Running from \(Bundle.main.bundleURL.path)").textSelection(.enabled)
         }
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm:ss"
-        return "Global shortcuts: \(status)\(level) · last seen: \(lastSeen.chordName) at \(formatter.string(from: lastSeen.date))"
-    }
-
-    private var microphoneActionTitle: String {
-        if model.permissionSnapshot.microphoneGranted { return "Granted" }
-        if model.permissionSnapshot.microphoneUndetermined { return "Allow Microphone" }
-        return "Open Settings"
-    }
-
-    private var microphoneAction: () -> Void {
-        if model.permissionSnapshot.microphoneGranted { return {} }
-        if model.permissionSnapshot.microphoneUndetermined {
-            return { model.requestMicrophonePermission() }
-        }
-        return { openPrivacyPane("Privacy_Microphone") }
-    }
-
-    @ViewBuilder
-    private func permissionRow(
-        title: String,
-        detail: String,
-        granted: Bool,
-        actionTitle: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: granted ? "checkmark.circle.fill" : "circle")
-                .foregroundStyle(granted ? .green : .orange)
-                .font(.title3)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.body.weight(.semibold))
-                Text(detail).font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button(granted ? "Granted" : actionTitle, action: action)
-                .disabled(granted)
-        }
+        .font(Theme.label)
+        .foregroundStyle(Theme.secondary)
+        .padding(.top, 28)
     }
 
     private func openPrivacyPane(_ pane: String) {
-        guard !model.previewMode else { return }
-        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") else { return }
+        openedSettings = true
+        open("x-apple.systempreferences:com.apple.preference.security?\(pane)")
+    }
+
+    private func open(_ address: String) {
+        guard !model.previewMode, let url = URL(string: address) else { return }
         NSWorkspace.shared.open(url)
     }
 }
