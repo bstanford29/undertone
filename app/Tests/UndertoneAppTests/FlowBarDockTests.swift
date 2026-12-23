@@ -706,7 +706,7 @@ final class ToneAndMenuTests: XCTestCase {
 
     func testTheFlowMenuHoldsWhatPeopleChangeMidDay() {
         let entries = FlowMenu.entries(cleanupLevel: "medium", microphones: [])
-        XCTAssertEqual(titles(entries), ["Insert last again", "Copy last transcript", "Microphone", "Cleanup",
+        XCTAssertEqual(titles(entries), ["Paste last transcript", "Copy last transcript", "Microphone", "Cleanup",
                                          "Hide for an hour", "Settings…"])
     }
 
