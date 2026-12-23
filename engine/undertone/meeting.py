@@ -1023,7 +1023,7 @@ class MeetingService:
             raise ValueError("Meeting has no notes yet")
         # Only the finished notes go in. What the person typed for themselves
         # may be private, so it never reaches a draft meant for others.
-        text = self._ask_model(f"Meeting: {row[0]}, {meeting_ask.day_name(row[2])}\n\n{row[1]}", "email")
+        text = self._ask_model(f"Meeting: {row[0]}, {meeting_ask.day_name(row[2])}\n\n{meeting_ask.dated_notes(row[1], row[2])}", "email")
         return {"title": f"Follow-up: {row[0]}", "text": text}
 
     def _meeting_exists(self, session_id: str) -> bool:

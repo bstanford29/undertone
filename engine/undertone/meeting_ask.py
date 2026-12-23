@@ -92,6 +92,69 @@ def question_range(question: str, now: float) -> tuple[float, float] | None:
     return (span[0].timestamp(), span[1].timestamp()) if span else None
 
 
+_MONTH = (r"(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*")
+_PART = r"(?:\s+(?P<part>morning|afternoon|evening|night))?"
+_NAMED_DAY = re.compile(
+    rf"\b(?P<word>today|tonight|tomorrow|yesterday)\b(?!['\u2019]){_PART}", re.IGNORECASE)
+_BARE_WEEKDAY = re.compile(
+    # Not "last Monday", "every Friday" or "next Friday", which people mean differently.
+    r"(?<!last )(?<!past )(?<!every )(?<!each )(?<!next )(?<!previous )"
+    rf"\b(?P<word>{'|'.join(_WEEKDAYS)})\b(?!['\u2019]){_PART}"
+    # Not a day that already has its date, before or after it.
+    rf"(?!,?\s+(?:the\s+)?(?:\d|{_MONTH}\b))(?!\s+(?:week|before last)\b)", re.IGNORECASE)
+_DATED_BEFORE = re.compile(rf"(?:\b{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?|\d),?\s+$", re.IGNORECASE)
+_AHEAD = re.compile(
+    r"\b(?:will|going to|can|could|should|must|need|needs|have to|has to|due|by|until|before|let's|let us|"
+    r"plan|plans|want|wants)\b|'ll\b", re.IGNORECASE)
+_BEHIND = re.compile(r"\b(?:was|were|did|had|went|since|ago)\b", re.IGNORECASE)
+
+
+def date_days(text: str, started_at: float, *, ahead: bool = False) -> str:
+    """Write "tomorrow" and "on Friday" with their dates, counted from the meeting.
+
+    Local models count days wrong about half the time, so they are never asked
+    to. A weekday gets a date only when it is clearly still to come (``ahead``
+    says so for an action item). An unclear one keeps the words that were used.
+    """
+    start = datetime.fromtimestamp(started_at)
+
+    def written(day: datetime, part: str | None) -> str:
+        return f"{day:%A}{' ' + part.lower() if part else ''}, {day:%B} {day.day}"
+
+    def named(match: re.Match[str]) -> str:
+        word = match["word"].casefold()
+        days = {"tomorrow": 1, "yesterday": -1}.get(word, 0)
+        return written(start + timedelta(days=days), "night" if word == "tonight" else match["part"])
+
+    def weekday(match: re.Match[str]) -> str:
+        days = (_WEEKDAYS.index(match["word"].casefold()) - start.weekday()) % 7
+        # The meeting's own weekday could mean today or a week from now.
+        if days == 0 or _DATED_BEFORE.search(match.string[: match.start()]):
+            return match[0]
+        return written(start + timedelta(days=days), match["part"])
+
+    sentences = re.split(r"(?<=[.!?])(\s+)", text)
+    for index, sentence in enumerate(sentences):
+        plain = sentence.replace("\u2019", "'")
+        if (ahead or _AHEAD.search(plain)) and not _BEHIND.search(plain):
+            sentence = _BARE_WEEKDAY.sub(weekday, sentence)
+        sentences[index] = _NAMED_DAY.sub(named, sentence)
+    return "".join(sentences)
+
+
+def dated_notes(summary: str, started_at: float) -> str:
+    """The finished notes with every clear day dated, for a draft read days later."""
+    lines = []
+    ahead = False
+    for line in summary.splitlines():
+        if line.lstrip().startswith("#"):
+            ahead = line.strip().lstrip("#").strip().casefold() == "action items"
+            lines.append(line)
+        else:
+            lines.append(date_days(line, started_at, ahead=ahead))
+    return "\n".join(lines)
+
+
 def _units(meeting: dict[str, Any]) -> list[dict[str, Any]]:
     """Everything in one meeting the model may quote: speech, notes, typed lines."""
     base = {key: meeting[key] for key in ("session_id", "title", "started_at")}
@@ -135,6 +198,8 @@ def _line(unit: dict[str, Any], number: int) -> str:
     text = unit["text"]
     if len(text) > MAX_EVIDENCE_TEXT_CHARS:
         text = text[:MAX_EVIDENCE_TEXT_CHARS].rsplit(" ", 1)[0]
+    # Only what the model reads gets dates. The quote stays word for word.
+    text = date_days(text, unit["started_at"], ahead=unit["section"].casefold() == "action items")
     if unit["kind"] == "said":
         return f"[{number}] {clock_time(unit['offset_s'])} {SPEAKER_NAMES.get(unit['speaker'], unit['speaker'])}: {text}"
     if unit["kind"] == "typed":

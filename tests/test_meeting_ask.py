@@ -104,6 +104,42 @@ class EvidenceTests(unittest.TestCase):
         self.assertTrue(text.endswith("Question: Is v4 final?"))
 
 
+class DateTests(unittest.TestCase):
+    START = datetime(2026, 12, 16, 10, 0).timestamp()  # A Wednesday.
+
+    def dated(self, text, **kwargs):
+        return ask.date_days(text, self.START, **kwargs)
+
+    def test_clear_days_get_their_date(self):
+        for text, expected in {
+            "I will call Priya tomorrow.": "I will call Priya Thursday, December 17.",
+            "Can you send it tonight?": "Can you send it Wednesday night, December 16?",
+            "It broke yesterday.": "It broke Tuesday, December 15.",
+            "I\u2019ll email them on Friday morning.": "I\u2019ll email them on Friday morning, December 18.",
+            "It is due by Monday.": "It is due by Monday, December 21.",
+        }.items():
+            self.assertEqual(self.dated(text), expected)
+        self.assertEqual(self.dated("You send v4 on Tuesday.", ahead=True), "You send v4 on Tuesday, December 22.")
+        late = datetime(2026, 12, 31, 10, 0).timestamp()
+        self.assertEqual(ask.date_days("Due by Friday.", late), "Due by Friday, January 1.")
+
+    def test_unclear_or_dated_days_keep_their_words(self):
+        for text in ("We will move it to Saturday, May 9.", "We will meet May 9, Saturday.", "It will be Friday the 18th.",
+                     "We shipped on Monday.", "We will fix what broke last Monday.", "We will meet every Friday.",
+                     "We will meet next Friday.", "I will do it on Wednesday.", "I will use Friday's numbers.",
+                     "It will use tomorrow's numbers.", "I will be done, it was due Monday."):
+            self.assertEqual(self.dated(text), text)
+
+    def test_the_model_reads_dates_but_the_quote_stays_exact(self):
+        unit = next(unit for unit in ask.select_evidence("x", [ROADMAP], NOW) if unit["seq"] == 3 and unit["kind"] == "said")
+        self.assertIn("I will send version four Wednesday, December 23.", ask._line(unit, 1))
+        self.assertEqual(unit["quote"], "I will send version four today.")
+
+    def test_only_action_items_are_ahead_by_themselves(self):
+        self.assertEqual(ask.dated_notes("## Key points\n- Shipped Monday\n## Action items\n- You call Priya Friday", self.START),
+                         "## Key points\n- Shipped Monday\n## Action items\n- You call Priya Friday, December 18")
+
+
 class AnswerTests(unittest.TestCase):
     def setUp(self):
         self.evidence = ask.select_evidence("roadmap", [ROADMAP], NOW)
