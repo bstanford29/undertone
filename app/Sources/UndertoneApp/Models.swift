@@ -263,6 +263,35 @@ struct MeetingSession: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
+/// One kind of spoken word cleanup takes out, and how often it did lately.
+struct RemovedKind: Codable, Equatable, Identifiable, Sendable {
+    let kind: String
+    let count: Int
+    var kept: Bool
+
+    var id: String { kind }
+
+    /// Nil for a kind this version of the app has no words for.
+    var name: String? {
+        switch kind {
+        case "um_uh": return "\u{201C}Um\u{201D} and \u{201C}uh\u{201D}"
+        case "like": return "\u{201C}Like\u{201D} as filler"
+        case "you_know": return "\u{201C}You know\u{201D} and \u{201C}I mean\u{201D}"
+        case "repeats": return "Repeated words"
+        case "changed_mind": return "When I change my mind, like \u{201C}scratch that\u{201D}"
+        case "opening_so": return "\u{201C}So\u{201D} at the start"
+        case "trailing": return "\u{201C}Or something\u{201D} at the end"
+        default: return nil
+        }
+    }
+
+    /// Um and uh are matched exactly; the rest are read from a comparison.
+    var countText: String {
+        if count == 0 { return "not lately" }
+        return (kind == "um_uh" ? "" : "about ") + (count == 1 ? "once" : "\(count) times")
+    }
+}
+
 struct EngineResponse: Codable, Equatable, Sendable {
     let id: Int
     let raw: String?
@@ -289,6 +318,7 @@ struct EngineResponse: Codable, Equatable, Sendable {
     let contextCorrections: [String: String]?
     let config: [String: JSONValue]?
     let suggestions: [LearnedSuggestion]?
+    let kinds: [RemovedKind]?
     let suggestion: LearnedSuggestion?
     let learningActionID: Int?
     let learningActionStatus: String?
@@ -335,7 +365,7 @@ struct EngineResponse: Codable, Equatable, Sendable {
         case high, highModel = "high_model", keepAlive = "keep_alive"
         case guardFired = "guard_fired", rowID = "row_id", row, rows, terms, replacements
         case corrections, contextCorrections = "context_corrections"
-        case config, suggestions, suggestion
+        case config, suggestions, suggestion, kinds
         case learningActionID = "action_id", learningActionStatus = "action_status", learningClientToken = "client_token", term
         case session, sessions, sessionID = "session_id", title, startedAt = "started_at", endedAt = "ended_at"
         case summary, notePath = "note_path", transcriptPath = "transcript_path", chunkCount = "chunk_count", chunks

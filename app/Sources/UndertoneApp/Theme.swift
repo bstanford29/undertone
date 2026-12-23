@@ -18,6 +18,7 @@ enum Theme {
     /// The other people in a meeting.
     static let others = dynamic(light: 0x6D4FC2, dark: 0xC4A8FF)
     static let recording = dynamic(light: 0xC9353A, dark: 0xFF6B6B)
+    static let switchOff = dynamic(light: 0xB9C3C8, dark: 0x4A545A)
     /// The selected part of a segmented control.
     static let segment = dynamic(light: 0xFFFFFF, dark: 0x3A4348)
 
@@ -78,6 +79,30 @@ struct TextButtonStyle: ButtonStyle {
             .frame(minHeight: 30)
             .contentShape(Rectangle())
             .opacity(isEnabled ? (configuration.isPressed ? 0.6 : 1) : 0.45)
+    }
+}
+
+/// A switch in Undertone's own accent, which stays readable while the window
+/// is in the background.
+struct ThemeSwitchStyle: ToggleStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        Button { configuration.isOn.toggle() } label: {
+            Capsule()
+                .fill(configuration.isOn ? Theme.accent : Theme.switchOff)
+                .frame(width: 36, height: 21)
+                .overlay(alignment: configuration.isOn ? .trailing : .leading) {
+                    Circle().fill(.white).padding(2)
+                }
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: configuration.isOn)
+                .frame(minHeight: 30)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(isEnabled ? 1 : 0.45)
+        .accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label } }
     }
 }
 

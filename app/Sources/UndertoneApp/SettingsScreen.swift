@@ -22,7 +22,7 @@ struct SettingsScreen: View {
 
     /// The two fn gestures, then every global chord the tap claims, read from
     /// `HotkeyMonitor.chordRoster` so this list cannot drift from the tap.
-    static let shortcuts: [(String, String)] =
+    nonisolated static let shortcuts: [(String, String)] =
         [("Talk", "hold fn"), ("Talk hands-free", "fn fn")]
         + HotkeyMonitor.chordRoster.map { ($0.action, $0.chord) }
 
@@ -48,7 +48,7 @@ struct SettingsScreen: View {
             .padding(.bottom, 48)
             .themeColumn(Theme.settingsWidth)
         }
-        .toggleStyle(.switch)
+        .toggleStyle(ThemeSwitchStyle())
         .task { await model.loadSettings() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             microphone = AudioInputDevices.defaultInputName()

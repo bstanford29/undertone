@@ -61,6 +61,16 @@ enum PreviewFixtures {
         "Cash": "Kash",
     ]
 
+    static let removedKinds = [
+        RemovedKind(kind: "um_uh", count: 41, kept: false),
+        RemovedKind(kind: "like", count: 28, kept: false),
+        RemovedKind(kind: "you_know", count: 12, kept: false),
+        RemovedKind(kind: "repeats", count: 9, kept: false),
+        RemovedKind(kind: "changed_mind", count: 6, kept: false),
+        RemovedKind(kind: "opening_so", count: 1, kept: true),
+        RemovedKind(kind: "trailing", count: 0, kept: false),
+    ]
+
     static let suggestions = [
         LearnedSuggestion(id: 1, produced: "Quinn", replacement: "Qwen", rowID: 312,
                           appBundleID: "com.openai.codex", createdAt: now - 90, reason: "capitalized")
