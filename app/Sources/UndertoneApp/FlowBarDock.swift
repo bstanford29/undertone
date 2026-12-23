@@ -316,6 +316,8 @@ enum FlowBarMetrics {
     static let nubFadeDuration: TimeInterval = 0.140
     static let labelFadeDuration: TimeInterval = 0.140
     static let reducedMotionFade: TimeInterval = 0.120
+    /// How long the meeting pill takes to fade out of sight, and back.
+    static let tuckDuration: TimeInterval = 0.220
     static let pulsePeriod: TimeInterval = 1.2
 
     // Holds. A hovered ribbon stays up past these until the pointer leaves.

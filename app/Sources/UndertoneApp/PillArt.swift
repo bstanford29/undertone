@@ -49,7 +49,9 @@ struct PillArt {
     private static let gray = RGB(0x8E8E93)
 
     /// The longest stretch of edge the light covers, before the size setting.
-    static let maxReach: CGFloat = 640
+    static let maxReach: CGFloat = 400
+    /// The window is longer than the light, so the light fades out inside it.
+    static let windowLength: CGFloat = 560
     /// The size setting, shrunk where a whole pill would not fit, for the
     /// small pictures in Settings.
     static func fittedScale(_ wanted: CGFloat, style: PillStyle, along: CGFloat) -> CGFloat {
@@ -296,7 +298,7 @@ struct PillArt {
                 let wobble = 0.72 + 0.28 * sin(time * lobe.speed * 2.1 + lobe.u * 20)
                 let center = lobe.u * length + sway + sin(time * lobe.speed) * 0.05 * length
                 let width = lobe.width * length * (0.85 + 0.3 * level * wobble) + 20
-                let deep = 9 + (54 * level * lobe.gain * wobble + 9) * run
+                let deep = 9 + (42 * level * lobe.gain * wobble + 9) * run
                 let shade = lobe.far && !dark ? 0.55 : strength
                 shine(center, width, deep, lobe.far ? ink.far : ink.glow, live * shade * (0.3 + 0.34 * level))
             }

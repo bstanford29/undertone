@@ -114,6 +114,8 @@ final class FlowBarChrome: ObservableObject {
     @Published var hovered: DockControl?
     @Published var open = false
     @Published var compactInExpanded: CGRect?
+    /// The meeting pill is out of sight until the pointer comes back to it.
+    @Published var tucked = false
     @Published var lifted = false
     /// A drag moves the original nub, whatever the style, so there is
     /// something under the pointer while the drawing is away.
@@ -328,6 +330,7 @@ final class PillPanelController {
     var isHoverOpenForTesting: Bool { intent.isOpen }
     var hoverPhaseForTesting: DockHoverIntent.Phase { intent.phase }
     var hoveredControlForTesting: DockControl? { chrome.hovered }
+    var isTuckedForTesting: Bool { chrome.tucked }
     var artForTesting: PillArtController { art }
     /// The standalone native capture harness records only this view.
     var contentViewForTesting: NSView { tracking }
@@ -507,6 +510,18 @@ final class PillPanelController {
             panel.orderFrontRegardless()
         }
         syncHover()
+        updateTuck()
+    }
+
+    /// While a meeting records, the pill shows only under the pointer, during
+    /// its opening look at both inputs, and while it is being dragged. A paused
+    /// meeting keeps it in view, because nothing is being recorded.
+    private func updateTuck() {
+        var tucked = false
+        if case .recording = model.pillState {
+            tucked = !intent.isOpen && welcome == nil && !waitForExit && dragState == nil && !model.meetings.isPaused
+        }
+        if chrome.tucked != tucked { chrome.tucked = tucked }
     }
 
     /// Points the drawing at what the pill is doing now.
@@ -637,6 +652,7 @@ final class PillPanelController {
             }
             let inside = point.map(isClickPoint) ?? false
             if !inside { waitForExit = false }
+            defer { updateTuck() }
             guard !waitForExit, welcome == nil else { return }
             applyHoverEffect(inside ? intent.pointerEntered() : intent.pointerExited())
             return
@@ -763,12 +779,14 @@ final class PillPanelController {
             // Grow the panel first so the capsule is not clipped. `update`
             // reads the intent, which is already open, not `chrome.open`.
             update()
+            updateTuck()
             withAnimation(openAnimation) { chrome.open = true }
             installDockEscapeMonitors()
         } else {
             openingTargetScreenRect = nil
             chrome.hovered = nil
             withAnimation(closeAnimation) { chrome.open = false }
+            updateTuck()
             removeDockEscapeMonitors()
             if !panel.isVisible {
                 update()
@@ -968,6 +986,7 @@ final class PillPanelController {
         meetingPress = hoverMode == .recording
         pressTarget = resolvePressTarget(at: local)
         dragState = PillDragState(originFrame: panel.frame, cursor: cursor)
+        updateTuck()
     }
 
     private func moveDrag(cursor: CGPoint) {
@@ -1342,7 +1361,15 @@ struct FlowBarDockView: View {
         case .ribbon(let spec):
             if let meeting = spec.meeting {
                 let rect = chrome.meetingRect(spec, edge: edge, panelSize: panelSize)
-                MeetingPill(layout: meeting, meetings: model.meetings)
+                // Opacity 0 would also take the pill away from VoiceOver, so
+                // the label sits on a clear layer that stays.
+                ZStack {
+                    Color.clear
+                    MeetingPill(layout: meeting, meetings: model.meetings, asleep: chrome.tucked)
+                        .opacity(chrome.tucked ? 0 : 1)
+                        .animation(.easeOut(duration: reduceMotion ? FlowBarMetrics.reducedMotionFade
+                            : FlowBarMetrics.tuckDuration), value: chrome.tucked)
+                }
                     .place(rect, in: panelSize)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(model.meetings.isPaused ? "Meeting paused" : "Recording meeting")

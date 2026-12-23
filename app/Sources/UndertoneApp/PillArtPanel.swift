@@ -86,7 +86,7 @@ final class PillArtController {
     /// and where the pill's middle falls inside it.
     static func layout(nub: CGRect, edge: PillEdge, scale: CGFloat, in screen: CGRect) -> (frame: CGRect, anchor: CGFloat) {
         let extent = edge.isHorizontal ? screen.width : screen.height
-        let length = min(extent, PillArt.maxReach * scale)
+        let length = min(extent, PillArt.windowLength * scale)
         let depth = PillArt.depth * scale
         let frame: CGRect
         switch edge {

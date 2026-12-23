@@ -1619,6 +1619,31 @@ final class MeetingWaveformPillTests: XCTestCase {
         XCTAssertTrue(panel.isHoverOpenForTesting)
     }
 
+    func testTheRecordingPillShowsOnlyUnderThePointer() async throws {
+        let clock = ManualPillClock()
+        let model = makeModel(clock: clock)
+        defer { tearDown(model, clock) }
+        startRecording(model, sessionID: "live")
+        let panel = await makePanel(model, edge: .right)
+        XCTAssertTrue(panel.isTuckedForTesting)
+        XCTAssertNotNil(ribbonShown(panel, model), "It stays in place for the pointer and VoiceOver")
+
+        let frame = panel.panelFrameForTesting
+        point(panel, at: CGPoint(x: frame.midX, y: frame.midY))
+        panel.fireOpenTimerForTesting()
+        XCTAssertFalse(panel.isTuckedForTesting)
+
+        point(panel, at: .zero)
+        panel.fireCloseTimerForTesting()
+        await drainMain()
+        XCTAssertTrue(panel.isTuckedForTesting)
+        XCTAssertEqual(model.meetings.state, .recording)
+
+        model.pillState = .meetingError("Meeting audio needs retry")
+        await drainMain()
+        XCTAssertFalse(panel.isTuckedForTesting, "A problem is always in view")
+    }
+
     func testMeetingPositionClampsInsideSmallerDisplayWithNegativeOrigin() {
         let destination = CGRect(x: -960, y: -200, width: 960, height: 620)
         for center in [CGPoint.zero, CGPoint(x: screen.maxX, y: screen.maxY)] {
