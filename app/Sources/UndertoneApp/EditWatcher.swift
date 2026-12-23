@@ -258,8 +258,12 @@ final class EditWatcher {
                     settleFinishedEdit()
                     return
                 }
-                guard let edited = found?.text
-                    ?? Self.isolatedEditedSpan(expected: receipt.expectedValue, current: value, range: receipt.insertedRange) else {
+                // Where the text around the dictation is unchanged, it says
+                // which copy of the same words is the dictated one.
+                let anchored = Self.isolatedEditedSpan(expected: receipt.expectedValue, current: value,
+                                                       range: receipt.insertedRange)
+                guard let edited = anchored.map({ EditedSpan.find(produced: produced, in: $0)?.text ?? $0 })
+                    ?? found?.text else {
                     // Half of an edit can hide the dictated words for a moment.
                     let since = lostSince ?? .now
                     lostSince = since

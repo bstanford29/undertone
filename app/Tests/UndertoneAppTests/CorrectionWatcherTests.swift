@@ -203,6 +203,14 @@ final class CorrectionWatcherTests: XCTestCase {
         XCTAssertEqual(fixedLater.count, 1)
     }
 
+    func testAnEarlierCopyOfTheSameSentenceDoesNotHideTheFix() async {
+        let before = "Please open Thor now. "
+        let result = await run([field(before + "Please open Thor now"), field(before + "Please open Thaw now"),
+                                field(before + "Please open Thaw now and more")],
+                               target: original(value: before, location: before.utf16.count), produced: "Please open Thor now")
+        XCTAssertEqual(result.map(\.replacement), ["Thaw"])
+    }
+
     func testATerminalThatRenamesItsWindowStillLearns() async {
         var renamed = anchor()
         renamed.windowTitle = "building"
