@@ -1,54 +1,5 @@
 import SwiftUI
 
-/// Colours for the meeting pages. Cyan is you and purple is everyone else, the
-/// same as on the meeting pill.
-enum MeetingPalette {
-    static let accent = dynamic(light: 0x00718A, dark: 0x4FD8F5)
-    static let onAccent = dynamic(light: 0xFFFFFF, dark: 0x06222A)
-    static let others = dynamic(light: 0x6D4FC2, dark: 0xC4A8FF)
-    static let soft = dynamic(light: 0xE3F4F8, dark: 0x12323B)
-    static let fill = dynamic(light: 0xEEF2F3, dark: 0x1F2427)
-    static let line = dynamic(light: 0xE3E8EA, dark: 0x282E32)
-    static let ink = dynamic(light: 0x14191C, dark: 0xECF0F2)
-    static let secondary = dynamic(light: 0x586269, dark: 0x9BA6AD)
-    static let recording = dynamic(light: 0xC9353A, dark: 0xFF6B6B)
-
-    static func speaker(_ speaker: MeetingSpeaker) -> Color { speaker == .me ? accent : others }
-
-    private static func dynamic(light: Int, dark: Int) -> Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
-            let value = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
-            return NSColor(srgbRed: CGFloat(value >> 16 & 0xFF) / 255, green: CGFloat(value >> 8 & 0xFF) / 255,
-                           blue: CGFloat(value & 0xFF) / 255, alpha: 1)
-        })
-    }
-}
-
-private struct MeetingPrimaryButton: ButtonStyle {
-    @Environment(\.isEnabled) private var enabled
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(MeetingPalette.onAccent)
-            .padding(.horizontal, 18).frame(minHeight: 34)
-            .background(MeetingPalette.accent, in: Capsule())
-            .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.45)
-    }
-}
-
-private struct MeetingTextButton: ButtonStyle {
-    var color = MeetingPalette.accent
-    @Environment(\.isEnabled) private var enabled
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(color)
-            .frame(minHeight: 30)
-            .contentShape(Rectangle())
-            .opacity(enabled ? (configuration.isPressed ? 0.6 : 1) : 0.45)
-    }
-}
-
 /// The Meetings tab: a list of meetings, and one page per meeting that is a
 /// notepad while it records and finished notes afterwards.
 struct MeetingView: View {
@@ -137,18 +88,17 @@ struct MeetingView: View {
                         if isLive(session) { livePage(session) } else { finishedPage(session) }
                     } else if selectedSessionID != nil {
                         backButton
-                        Text("Opening meeting…").foregroundStyle(MeetingPalette.secondary).padding(.top, 12)
+                        Text("Opening meeting…").foregroundStyle(Theme.secondary).padding(.top, 12)
                     } else {
                         home
                     }
                 }
                 .font(.system(size: 14))
-                .foregroundStyle(MeetingPalette.ink)
-                .frame(maxWidth: 712, alignment: .leading)
-                .padding(.horizontal, 24)
+                .foregroundStyle(Theme.ink)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, 20)
                 .padding(.bottom, 48)
-                .frame(maxWidth: .infinity)
+                .themeColumn()
             }
             .onChange(of: scrollToChunk) { _, chunk in
                 guard let chunk else { return }
@@ -198,14 +148,14 @@ struct MeetingView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if meetings.pendingCount > 0 {
                     Button("Try again") { meetings.retryFailed() }
-                        .buttonStyle(MeetingTextButton())
+                        .buttonStyle(TextButtonStyle())
                         .disabled(model.previewMode || meetings.state.isBusy)
                 }
                 Button("Dismiss") { meetings.errorMessage = nil }
-                    .buttonStyle(MeetingTextButton(color: MeetingPalette.secondary))
+                    .buttonStyle(TextButtonStyle(color: Theme.secondary))
             }
             .padding(.horizontal, 16).padding(.vertical, 8)
-            .background(MeetingPalette.fill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .background(Theme.fill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .padding(.bottom, 18)
         }
     }
@@ -215,7 +165,7 @@ struct MeetingView: View {
     private var home: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass").foregroundStyle(MeetingPalette.secondary)
+                Image(systemName: "magnifyingglass").foregroundStyle(Theme.secondary)
                 TextField("Search your meetings", text: Binding(
                     get: { meetings.searchQuery }, set: { meetings.searchQuery = $0 }))
                     .textFieldStyle(.plain)
@@ -223,17 +173,17 @@ struct MeetingView: View {
                     .focused($searchFocused)
                 if !meetings.searchQuery.isEmpty {
                     Button { meetings.searchQuery = "" } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(MeetingPalette.secondary)
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.secondary)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Clear search")
                 }
                 Button("Record now") { meetings.start() }
-                    .buttonStyle(MeetingPrimaryButton())
+                    .buttonStyle(PrimaryButtonStyle())
                     .disabled(model.previewMode || meetings.state.isBusy || meetings.hasPendingRecovery)
             }
             .padding(.bottom, 10)
-            Divider().overlay(MeetingPalette.line)
+            ThemeDivider()
 
             if meetings.searchQuery.isEmpty, !meetings.openTodos.isEmpty {
                 heading("You said you would").padding(.top, 28)
@@ -248,7 +198,7 @@ struct MeetingView: View {
                         .font(.system(size: 16, weight: .semibold))
                     if meetings.searchQuery.isEmpty {
                         Text("Undertone offers to record when a call starts. You can also press Record now.")
-                            .foregroundStyle(MeetingPalette.secondary)
+                            .foregroundStyle(Theme.secondary)
                     }
                 }
                 .padding(.top, 32)
@@ -290,17 +240,17 @@ struct MeetingView: View {
             HStack(alignment: .firstTextBaseline, spacing: 0) {
                 Text(Date(timeIntervalSince1970: session.startedAt).formatted(date: .omitted, time: .shortened))
                     .font(.system(size: 12).monospacedDigit())
-                    .foregroundStyle(MeetingPalette.secondary)
-                    .frame(width: 76, alignment: .leading)
+                    .foregroundStyle(Theme.secondary)
+                    .frame(width: Theme.timeWidth, alignment: .leading)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 7) {
                         if session.status == "recording" {
-                            Circle().fill(MeetingPalette.recording).frame(width: 7, height: 7)
+                            Circle().fill(Theme.recording).frame(width: 7, height: 7)
                         }
                         Text(session.title).font(.system(size: 16, weight: .semibold)).lineLimit(1)
                     }
                     Text(rowDetail(session))
-                        .foregroundStyle(MeetingPalette.secondary)
+                        .foregroundStyle(Theme.secondary)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
                 }
@@ -334,30 +284,30 @@ struct MeetingView: View {
                 Spacer()
                 recordingClock(session)
                 Button(meetings.isPaused ? "Resume" : "Pause") { meetings.togglePause() }
-                    .buttonStyle(MeetingTextButton(color: MeetingPalette.secondary))
+                    .buttonStyle(TextButtonStyle(color: Theme.secondary))
                     .disabled(meetings.state != .recording)
                 Button("Stop") { meetings.stop() }
-                    .buttonStyle(MeetingPrimaryButton())
+                    .buttonStyle(PrimaryButtonStyle())
                     .disabled(meetings.state != .recording)
             }
             titleField.padding(.top, 14)
             notesEditor(placeholder: "Jot anything. Undertone fills in the rest.", minHeight: 190)
                 .padding(.top, 12)
-            Divider().overlay(MeetingPalette.line).padding(.top, 16)
+            ThemeDivider().padding(.top, 16)
             Button(showsLiveWords ? "Hide live words" : "Show live words") { showsLiveWords.toggle() }
-                .buttonStyle(MeetingTextButton(color: MeetingPalette.secondary))
+                .buttonStyle(TextButtonStyle(color: Theme.secondary))
                 .padding(.top, 6)
             if showsLiveWords {
                 let recent = Array(MeetingTurn.build(meetings.transcript, exact: false).suffix(6))
                 VStack(alignment: .leading, spacing: 10) {
                     if recent.isEmpty {
-                        Text("Words appear here every few seconds.").foregroundStyle(MeetingPalette.secondary)
+                        Text("Words appear here every few seconds.").foregroundStyle(Theme.secondary)
                     }
                     ForEach(recent) { turn in
                         HStack(alignment: .firstTextBaseline, spacing: 0) {
-                            speakerName(turn.speaker).frame(width: 76, alignment: .leading)
+                            speakerName(turn.speaker).frame(width: Theme.timeWidth, alignment: .leading)
                             Text(turnText(turn, exact: false)).lineSpacing(3)
-                                .foregroundStyle(turn.isWaiting || turn.hasFailed ? MeetingPalette.secondary : MeetingPalette.ink)
+                                .foregroundStyle(turn.isWaiting || turn.hasFailed ? Theme.secondary : Theme.ink)
                         }
                     }
                 }
@@ -370,14 +320,14 @@ struct MeetingView: View {
         TimelineView(.periodic(from: Date(), by: 1)) { context in
             HStack(spacing: 10) {
                 Circle()
-                    .fill(meetings.isPaused ? MeetingPalette.secondary : MeetingPalette.recording)
+                    .fill(meetings.isPaused ? Theme.secondary : Theme.recording)
                     .frame(width: 8, height: 8)
                 Text(liveLabel(session, now: context.date))
                     .font(.system(size: 14, weight: .semibold).monospacedDigit())
                 if !meetings.isPaused {
                     VStack(alignment: .leading, spacing: 4) {
-                        AudioLevelMeter(label: "Me", level: meetings.microphoneLevel, tint: MeetingPalette.accent)
-                        AudioLevelMeter(label: "Others", level: meetings.systemAudioLevel, tint: MeetingPalette.others)
+                        AudioLevelMeter(label: "Me", level: meetings.microphoneLevel, tint: Theme.accent)
+                        AudioLevelMeter(label: "Others", level: meetings.systemAudioLevel, tint: Theme.others)
                     }
                 }
             }
@@ -402,7 +352,7 @@ struct MeetingView: View {
             backButton
             titleField.padding(.top, 6)
             HStack(spacing: 10) {
-                Text(metaLine(session)).foregroundStyle(MeetingPalette.secondary)
+                Text(metaLine(session)).foregroundStyle(Theme.secondary)
                 Spacer()
                 moreMenu(session)
             }
@@ -424,7 +374,7 @@ struct MeetingView: View {
 
     private var backButton: some View {
         Button { goHome() } label: { Label("Meetings", systemImage: "chevron.left") }
-            .buttonStyle(MeetingTextButton(color: MeetingPalette.secondary))
+            .buttonStyle(TextButtonStyle(color: Theme.secondary))
     }
 
     private var titleField: some View {
@@ -461,10 +411,10 @@ struct MeetingView: View {
                     Button { tab = item } label: {
                         Text(item.rawValue)
                             .font(.system(size: 14, weight: tab == item ? .semibold : .regular))
-                            .foregroundStyle(tab == item ? MeetingPalette.ink : MeetingPalette.secondary)
+                            .foregroundStyle(tab == item ? Theme.ink : Theme.secondary)
                             .frame(minHeight: 36)
                             .overlay(alignment: .bottom) {
-                                Rectangle().fill(tab == item ? MeetingPalette.accent : .clear).frame(height: 2)
+                                Rectangle().fill(tab == item ? Theme.accent : .clear).frame(height: 2)
                             }
                             .contentShape(Rectangle())
                     }
@@ -476,10 +426,10 @@ struct MeetingView: View {
                     showsDownload.toggle()
                     meetings.clearDownload()
                 } label: { Label("Download transcript", systemImage: "arrow.down.to.line") }
-                    .buttonStyle(MeetingTextButton())
+                    .buttonStyle(TextButtonStyle())
                     .disabled(turns.isEmpty)
             }
-            Divider().overlay(MeetingPalette.line)
+            ThemeDivider()
         }
     }
 
@@ -496,7 +446,7 @@ struct MeetingView: View {
             } else if meetings.state == .summarizing, session.id == meetings.currentSession?.id {
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
-                    Text("Writing your notes on this Mac…").foregroundStyle(MeetingPalette.secondary)
+                    Text("Writing your notes on this Mac…").foregroundStyle(Theme.secondary)
                 }
                 .padding(.top, 24)
                 typedOnly(session)
@@ -515,7 +465,7 @@ struct MeetingView: View {
                         Spacer()
                         if layout.blocks.contains(where: { !$0.typed.isEmpty }), layout.blocks.contains(where: { !$0.lines.isEmpty }) {
                             Button(onlyMine ? "Show everything" : "Show only mine") { onlyMine.toggle() }
-                                .buttonStyle(MeetingTextButton())
+                                .buttonStyle(TextButtonStyle())
                         }
                     }
                     .padding(.top, 28)
@@ -537,9 +487,9 @@ struct MeetingView: View {
     private func unfinished(_ session: MeetingSession) -> some View {
         HStack(spacing: 14) {
             Text("The notes for this meeting have not been written yet.")
-                .foregroundStyle(MeetingPalette.secondary)
+                .foregroundStyle(Theme.secondary)
             Button("Write them now") { meetings.exportCurrent() }
-                .buttonStyle(MeetingTextButton())
+                .buttonStyle(TextButtonStyle())
                 .disabled(model.previewMode || !meetings.canExportCurrent)
         }
         .padding(.top, 24)
@@ -549,7 +499,7 @@ struct MeetingView: View {
         VStack(alignment: .leading, spacing: 4) {
             if let title = block.heading {
                 Text(title).font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(MeetingPalette.secondary).padding(.top, 6)
+                    .foregroundStyle(Theme.secondary).padding(.top, 6)
             }
             ForEach(Array(block.typed.enumerated()), id: \.offset) { _, line in
                 Text(line).font(.system(size: 16, weight: .semibold)).textSelection(.enabled)
@@ -586,7 +536,7 @@ struct MeetingView: View {
                             HStack(spacing: 5) {
                                 speakerName(chunk.speaker)
                                 Text("at \(MeetingClockText.position(chunk.offsetS))")
-                                    .foregroundStyle(MeetingPalette.secondary)
+                                    .foregroundStyle(Theme.secondary)
                             }
                             .font(.system(size: 13))
                             Text("\u{201C}\(MeetingTurn.words(chunk, exact: false))\u{201D}")
@@ -602,13 +552,13 @@ struct MeetingView: View {
                             let target = chunks[0].seq
                             DispatchQueue.main.async { scrollToChunk = target }
                         }
-                        .buttonStyle(MeetingTextButton())
+                        .buttonStyle(TextButtonStyle())
                     }
                     playerProblem
                 }
                 .padding(.horizontal, 18).padding(.top, 14).padding(.bottom, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(MeetingPalette.fill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .background(Theme.fill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .padding(.bottom, 8)
             }
         }
@@ -619,7 +569,7 @@ struct MeetingView: View {
             Button { meetings.setTodo(sessionID: sessionID, text: todo.text, done: !todo.done) } label: {
                 Image(systemName: todo.done ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 17))
-                    .foregroundStyle(todo.done ? MeetingPalette.accent : MeetingPalette.secondary)
+                    .foregroundStyle(todo.done ? Theme.accent : Theme.secondary)
                     .frame(width: 24, height: 28)
                     .contentShape(Rectangle())
             }
@@ -630,14 +580,14 @@ struct MeetingView: View {
                 Text(todo.text)
                     .font(.system(size: 16))
                     .strikethrough(todo.done)
-                    .foregroundStyle(todo.done ? MeetingPalette.secondary : MeetingPalette.ink)
+                    .foregroundStyle(todo.done ? Theme.secondary : Theme.ink)
                     .textSelection(.enabled)
                     .accessibilityHidden(true)
                 if let detail {
                     Button(detail) { open(sessionID) }
                         .buttonStyle(.plain)
                         .font(.system(size: 13))
-                        .foregroundStyle(MeetingPalette.secondary)
+                        .foregroundStyle(Theme.secondary)
                         .disabled(!meetings.canLoadSession)
                 }
             }
@@ -652,7 +602,7 @@ struct MeetingView: View {
             HStack {
                 heading(editing == .typed ? "What you typed" : "Filled-in lines")
                 Spacer()
-                Button("Done") { finishEditing() }.buttonStyle(MeetingPrimaryButton())
+                Button("Done") { finishEditing() }.buttonStyle(PrimaryButtonStyle())
             }
             if editing == .typed {
                 notesEditor(placeholder: "Your own words. Undertone never rewrites them.", minHeight: 260)
@@ -673,7 +623,7 @@ struct MeetingView: View {
         ZStack(alignment: .topLeading) {
             if notesDraft.isEmpty {
                 Text(placeholder)
-                    .foregroundStyle(MeetingPalette.secondary)
+                    .foregroundStyle(Theme.secondary)
                     .padding(.leading, 5)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
@@ -714,18 +664,18 @@ struct MeetingView: View {
         let shown = MeetingTurn.matching(turns, query: transcriptQuery, exact: exactWords)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass").foregroundStyle(MeetingPalette.secondary)
+                Image(systemName: "magnifyingglass").foregroundStyle(Theme.secondary)
                 TextField("Find in this transcript", text: $transcriptQuery)
                     .textFieldStyle(.plain)
                     .focused($searchFocused)
                 Button(exactWords ? "Hide ums" : "Show every word") { exactWords.toggle() }
-                    .buttonStyle(MeetingTextButton())
+                    .buttonStyle(TextButtonStyle())
             }
             .padding(.top, 14)
             playerProblem
             if shown.isEmpty {
                 Text(transcriptQuery.isEmpty ? "Nothing was said in this recording." : "Nothing matches that.")
-                    .foregroundStyle(MeetingPalette.secondary)
+                    .foregroundStyle(Theme.secondary)
                     .padding(.top, 18)
             }
             LazyVStack(alignment: .leading, spacing: 16) {
@@ -734,17 +684,17 @@ struct MeetingView: View {
                         HStack(spacing: 8) {
                             speakerName(turn.speaker)
                             Text(MeetingClockText.position(turn.start))
-                                .monospacedDigit().foregroundStyle(MeetingPalette.secondary)
+                                .monospacedDigit().foregroundStyle(Theme.secondary)
                             playButton(id: "turn-\(turn.id)", chunks: turn.chunks)
                         }
                         .font(.system(size: 13))
                         Text(turnText(turn, exact: exactWords))
                             .font(.system(size: 16)).lineSpacing(4).textSelection(.enabled)
-                            .foregroundStyle(turn.isWaiting || turn.hasFailed ? MeetingPalette.secondary : MeetingPalette.ink)
+                            .foregroundStyle(turn.isWaiting || turn.hasFailed ? Theme.secondary : Theme.ink)
                     }
                     .padding(.horizontal, 12).padding(.vertical, 6)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(turn.chunks.contains { $0.seq == scrollToChunk } ? MeetingPalette.soft : .clear,
+                    .background(turn.chunks.contains { $0.seq == scrollToChunk } ? Theme.accentSoft : .clear,
                                 in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .padding(.horizontal, -12)
                     .id("turn-\(turn.id)")
@@ -763,7 +713,7 @@ struct MeetingView: View {
     private func speakerName(_ speaker: MeetingSpeaker) -> some View {
         Text(speaker == .me ? "Me" : "Others")
             .fontWeight(.semibold)
-            .foregroundStyle(MeetingPalette.speaker(speaker))
+            .foregroundStyle(speaker == .me ? Theme.accent : Theme.others)
     }
 
     private func playButton(id: String, chunks: [MeetingChunkRecord]) -> some View {
@@ -771,14 +721,14 @@ struct MeetingView: View {
         return Button { player.toggle(id: id, chunks: chunks) } label: {
             Label(playing ? "Stop" : "Play", systemImage: playing ? "stop.fill" : "play.fill")
         }
-        .buttonStyle(MeetingTextButton())
+        .buttonStyle(TextButtonStyle())
         .disabled(meetings.state.isRecording)
     }
 
     @ViewBuilder
     private var playerProblem: some View {
         if let problem = player.problem {
-            Text(problem).font(.system(size: 13)).foregroundStyle(MeetingPalette.secondary)
+            Text(problem).font(.system(size: 13)).foregroundStyle(Theme.secondary)
         }
     }
 
@@ -788,18 +738,15 @@ struct MeetingView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Download transcript").font(.system(size: 14, weight: .semibold))
             HStack(spacing: 16) {
-                Picker("File type", selection: $downloadFormat) {
-                    ForEach(MeetingTranscriptFormat.allCases) { Text($0.label).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
+                ThemeSegments(label: "File type",
+                              options: MeetingTranscriptFormat.allCases.map { (value: $0, title: $0.label) },
+                              selection: downloadFormat, select: { downloadFormat = $0 })
                 Toggle("Keep every um and uh", isOn: $downloadExact)
                 Spacer(minLength: 0)
                 Button("Download") {
                     Task { await meetings.downloadTranscript(format: downloadFormat, exact: downloadExact) }
                 }
-                .buttonStyle(MeetingPrimaryButton())
+                .buttonStyle(PrimaryButtonStyle())
                 .disabled(meetings.download == .saving)
             }
             HStack(spacing: 14) {
@@ -810,14 +757,14 @@ struct MeetingView: View {
                 case .saved(let url):
                     Text("Saved to Downloads as \(url.lastPathComponent)")
                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-                        .buttonStyle(MeetingTextButton())
+                        .buttonStyle(TextButtonStyle())
                 }
             }
             .font(.system(size: 13))
-            .foregroundStyle(MeetingPalette.secondary)
+            .foregroundStyle(Theme.secondary)
         }
         .padding(.horizontal, 20).padding(.vertical, 16)
-        .background(MeetingPalette.fill, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(Theme.fill, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .onChange(of: downloadFormat) { _, _ in meetings.clearDownload() }
         .onChange(of: downloadExact) { _, _ in meetings.clearDownload() }
     }
@@ -825,7 +772,7 @@ struct MeetingView: View {
     // MARK: Moving around
 
     private func heading(_ text: String) -> some View {
-        Text(text).font(.system(size: 14, weight: .semibold)).foregroundStyle(MeetingPalette.secondary)
+        Text(text).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.secondary)
             .accessibilityAddTraits(.isHeader)
     }
 
