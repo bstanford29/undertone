@@ -87,24 +87,68 @@ enum PreviewFixtures {
                            status: "pending", text: nil, sttMS: nil, errorCode: nil, retainedPath: nil),
     ]
 
+    static let finishedTranscript = [
+        MeetingChunkRecord(seq: 0, offsetS: 0, durationS: 10, speaker: .others, status: "complete",
+                           text: "Um, so the v4 plan is confirmed, and it replaces the v3 diagram.",
+                           sttMS: 172, errorCode: nil, retainedPath: nil,
+                           cleanText: "So the v4 plan is confirmed, and it replaces the v3 diagram."),
+        MeetingChunkRecord(seq: 1, offsetS: 10, durationS: 10, speaker: .me, status: "complete",
+                           text: "Good. I will uh send v4 to Priya on Tuesday, before the next call.",
+                           sttMS: 166, errorCode: nil, retainedPath: nil,
+                           cleanText: "Good. I will send v4 to Priya on Tuesday, before the next call."),
+        MeetingChunkRecord(seq: 2, offsetS: 20, durationS: 10, speaker: .others, status: "complete",
+                           text: "Please do. Northwind needs the roadmap before their next review.",
+                           sttMS: 170, errorCode: nil, retainedPath: nil,
+                           cleanText: "Please do. Northwind needs the roadmap before their next review."),
+        MeetingChunkRecord(seq: 3, offsetS: 30, durationS: 10, speaker: .others, status: "complete",
+                           text: "And um let us keep the old diagram up for one more week.",
+                           sttMS: 168, errorCode: nil, retainedPath: nil,
+                           cleanText: "And let us keep the old diagram up for one more week."),
+        MeetingChunkRecord(seq: 4, offsetS: 42, durationS: 10, speaker: .me, status: "complete",
+                           text: "Two fields in the intake form still have no name.",
+                           sttMS: 160, errorCode: nil, retainedPath: nil,
+                           cleanText: "Two fields in the intake form still have no name."),
+    ]
+
+    static let meetingLinks = [
+        MeetingNoteLink(section: "Key points", text: "The v4 sprint plan is confirmed and replaces the v3 diagram.",
+                        note: "is v4 final?", sources: [0]),
+        MeetingNoteLink(section: "Key points", text: "Northwind needs the roadmap before their next review.",
+                        note: "roadmap, who is waiting", sources: [2]),
+        MeetingNoteLink(section: "Key points", text: "Two fields in the intake form still have no name.",
+                        note: nil, sources: [4]),
+        MeetingNoteLink(section: "Decisions", text: "Keep the old diagram available for one more week.",
+                        note: "is v4 final?", sources: [3]),
+        MeetingNoteLink(section: "Action items", text: "You send v4 to Priya on Tuesday.", note: nil, sources: [1]),
+    ]
+
+    static let openTodos = [
+        MeetingTodo(text: "You send v4 to Priya on Tuesday.", done: false, mine: true,
+                    sessionID: "preview-quarterly", title: "Quarterly planning", startedAt: now - 3 * 86_400),
+        MeetingTodo(text: "You share the intake checklist with Jordan.", done: false, mine: true,
+                    sessionID: "preview-northwind-intake", title: "Northwind onboarding walkthrough",
+                    startedAt: now - 6 * 86_400),
+    ]
+
     static let meetingSummary = """
+    The v4 plan is final, and Northwind is waiting for the roadmap.
+
     ## Key points
     - The v4 sprint plan is confirmed and replaces the v3 diagram.
-    - Northwind needs the roadmap before the next review.
-    - Two fields in the intake form are still unnamed.
+    - Northwind needs the roadmap before their next review.
+    - Two fields in the intake form still have no name.
 
     ## Decisions
-    - Send v4 before the next call instead of waiting for sign off.
     - Keep the old diagram available for one more week.
 
     ## Action items
-    - Avery sends v4 to Priya on Tuesday.
+    - You send v4 to Priya on Tuesday.
     - Priya confirms the roadmap.
     """
 
     static let meetingNotes = """
-    Ask about the onboarding checklist. My own wording stays exactly as typed.
-    Follow up with Priya on Tuesday.
+    is v4 final?
+    roadmap, who is waiting
     """
 
     static let meetingSessions = [
@@ -112,11 +156,14 @@ enum PreviewFixtures {
                        startedAt: now - 3 * 86_400, endedAt: now - 3 * 86_400 + 2_400,
                        status: "ended", summary: meetingSummary,
                        notePath: "~/Documents/Obsidian/Meetings/2026-09-12 Quarterly planning.md",
-                       chunkCount: 8, chunks: meetingTranscript,
+                       chunkCount: finishedTranscript.count, chunks: finishedTranscript,
                        notes: meetingNotes, titleSource: "auto", summaryEdited: false,
                        updatedAt: now - 3 * 86_400 + 2_500,
                        searchText: (["quarterly planning", meetingSummary, meetingNotes]
-                                    .joined(separator: " ")).lowercased()),
+                                    .joined(separator: " ")).lowercased(),
+                       links: meetingLinks,
+                       todos: [MeetingTodo(text: "You send v4 to Priya on Tuesday.", done: false, mine: true),
+                               MeetingTodo(text: "Priya confirms the roadmap.", done: true, mine: false)]),
         MeetingSession(sessionID: "preview-sprint-plan", title: "Sprint plan review",
                        startedAt: now - 12 * 60, status: "recording", chunkCount: meetingTranscript.count,
                        chunks: meetingTranscript,

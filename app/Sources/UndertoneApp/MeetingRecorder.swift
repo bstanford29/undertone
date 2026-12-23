@@ -165,6 +165,31 @@ struct MeetingAudioMath {
     }
 }
 
+/// Time since capture began, without the paused stretches. No time means the
+/// audio arriving now must be thrown away.
+struct MeetingCaptureClock: Equatable, Sendable {
+    private var startedAt: TimeInterval
+    private var pausedAt: TimeInterval?
+
+    init(startedAt: TimeInterval) { self.startedAt = startedAt }
+
+    var isPaused: Bool { pausedAt != nil }
+
+    mutating func pause(at now: TimeInterval) {
+        if pausedAt == nil { pausedAt = now }
+    }
+
+    mutating func resume(at now: TimeInterval) {
+        guard let pausedAt else { return }
+        startedAt += max(0, now - pausedAt)
+        self.pausedAt = nil
+    }
+
+    func offset(at now: TimeInterval) -> Double? {
+        isPaused ? nil : max(0, now - startedAt)
+    }
+}
+
 private final class MeetingChunkAssembler {
     let speaker: MeetingSpeaker
     let directory: URL
@@ -268,7 +293,8 @@ final class MeetingRecorder: NSObject, @unchecked Sendable {
     private var running = false
     private var nextSequence = 0
     private var activeOutputDirectory: URL?
-    private var captureStartUptime: TimeInterval = 0
+    private let clockLock = NSLock()
+    private var clock = MeetingCaptureClock(startedAt: 0)
     private var meAssembler: MeetingChunkAssembler?
     private var othersAssembler: MeetingChunkAssembler?
     private var lastLevelAt: [MeetingSpeaker: TimeInterval] = [:]
@@ -323,7 +349,7 @@ final class MeetingRecorder: NSObject, @unchecked Sendable {
             pendingLock.unlock()
             lastLevelAt.removeAll(keepingCapacity: true)
             activeOutputDirectory = runDirectory
-            captureStartUptime = ProcessInfo.processInfo.systemUptime
+            clockLock.withLock { clock = MeetingCaptureClock(startedAt: ProcessInfo.processInfo.systemUptime) }
             meAssembler = MeetingChunkAssembler(speaker: .me, directory: runDirectory, sampleRate: sampleRate, chunkSeconds: chunkSeconds, vadThreshold: vadThreshold)
             othersAssembler = MeetingChunkAssembler(speaker: .others, directory: runDirectory, sampleRate: sampleRate, chunkSeconds: chunkSeconds, vadThreshold: vadThreshold)
             return true
@@ -481,7 +507,7 @@ final class MeetingRecorder: NSObject, @unchecked Sendable {
     fileprivate func receiveSystemAudio(_ sampleBuffer: CMSampleBuffer) {
         guard let payload = Self.samples(from: sampleBuffer) else { return }
         let samples = MeetingAudioMath.resample(payload.samples, fromRate: payload.sampleRate, toRate: sampleRate)
-        let offset = max(0, ProcessInfo.processInfo.systemUptime - captureStartUptime)
+        guard let offset = captureOffset() else { return }
         enqueue(samples: samples, channels: 1, speaker: .others, offset: offset)
     }
 
@@ -490,13 +516,38 @@ final class MeetingRecorder: NSObject, @unchecked Sendable {
         guard let payload = Self.samples(from: buffer) else { return }
         let mono = MeetingAudioMath.mono(payload, channels: Int(buffer.format.channelCount))
         let samples = MeetingAudioMath.resample(mono, fromRate: buffer.format.sampleRate, toRate: sampleRate)
-        let offset = max(0, ProcessInfo.processInfo.systemUptime - captureStartUptime)
+        guard let offset = captureOffset() else { return }
         enqueue(samples: samples, channels: 1, speaker: .others, offset: offset)
     }
 
     fileprivate func receiveMicrophone(_ samples: [Float], channels: Int) {
-        let offset = max(0, ProcessInfo.processInfo.systemUptime - captureStartUptime)
+        guard let offset = captureOffset() else { return }
         enqueue(samples: samples, channels: channels, speaker: .me, offset: offset)
+    }
+
+    /// Nil while paused.
+    private func captureOffset() -> Double? {
+        clockLock.withLock { clock.offset(at: ProcessInfo.processInfo.systemUptime) }
+    }
+
+    /// While paused, arriving audio is dropped before it is stored anywhere.
+    /// What was heard up to now is written out at once.
+    func setPaused(_ paused: Bool) {
+        let now = ProcessInfo.processInfo.systemUptime
+        clockLock.withLock {
+            if paused { clock.pause(at: now) } else { clock.resume(at: now) }
+        }
+        guard paused else { return }
+        audioQueue.async { [weak self] in
+            guard let self, self.running else { return }
+            for assembler in [self.meAssembler, self.othersAssembler] {
+                assembler?.flush { [weak self] speaker, samples, offset, duration, hasVoice in
+                    guard let self, let chunk = self.writeChunk(speaker: speaker, samples: samples, offset: offset,
+                                                                duration: duration, voiceActivity: hasVoice) else { return }
+                    self.onChunk?(chunk)
+                }
+            }
+        }
     }
 
     private func enqueue(samples: [Float], channels: Int, speaker: MeetingSpeaker, offset: Double) {

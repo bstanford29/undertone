@@ -18,6 +18,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from . import meeting_notes
+from .meeting_notes import clock_time
+
 logger = logging.getLogger(__name__)
 
 MAX_TITLE_CHARS = 200
@@ -39,14 +42,6 @@ MAX_SUMMARY_ROUNDS = 8
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 
 
-def clock_time(seconds: float) -> str:
-    """A transcript offset to the whole second: 04:05, or 1:02:03 past an hour."""
-    total = max(0, int(round(float(seconds))))
-    hours, rest = divmod(total, 3600)
-    minutes, secs = divmod(rest, 60)
-    if hours:
-        return f"{hours}:{minutes:02d}:{secs:02d}"
-    return f"{minutes:02d}:{secs:02d}"
 _SPEAKERS = {"me", "others"}
 # A meeting that has finished. "needs_vault" is ended too; it only lacks an
 # Obsidian export because no vault is configured.
@@ -65,7 +60,9 @@ CREATE TABLE IF NOT EXISTS meeting_sessions (
     notes TEXT NOT NULL DEFAULT '',
     title_source TEXT NOT NULL DEFAULT 'user',
     summary_edited INTEGER NOT NULL DEFAULT 0,
-    updated_at REAL
+    updated_at REAL,
+    summary_links TEXT,
+    done_items TEXT
 );
 CREATE TABLE IF NOT EXISTS meeting_chunks (
     session_id TEXT NOT NULL REFERENCES meeting_sessions(id),
@@ -95,11 +92,13 @@ _SESSION_COLUMNS = (
     ("title_source", "title_source TEXT NOT NULL DEFAULT 'user'"),
     ("summary_edited", "summary_edited INTEGER NOT NULL DEFAULT 0"),
     ("updated_at", "updated_at REAL"),
+    ("summary_links", "summary_links TEXT"),
+    ("done_items", "done_items TEXT"),
 )
 
 _SESSION_FIELDS = (
     "id,title,started_at,ended_at,status,summary,note_path,transcript_path,"
-    "notes,title_source,summary_edited,updated_at"
+    "notes,title_source,summary_edited,updated_at,summary_links,done_items"
 )
 
 
@@ -396,7 +395,7 @@ class MeetingService:
                     (text, elapsed, session_id, seq),
                 )
             self._rewrite_transcript(session_id)
-            return {"session_id": session_id, "seq": seq, "status": "complete", "text": text, "stt_ms": elapsed, "voice_activity": True}
+            return {"session_id": session_id, "seq": seq, "status": "complete", "text": text, "clean_text": meeting_notes.clean_text(text), "stt_ms": elapsed, "voice_activity": True}
 
     def _mark_chunk_error(self, session_id: str, seq: int, code: str) -> None:
         with self._connect() as db:
@@ -413,6 +412,7 @@ class MeetingService:
             "source_path": row[0],
             "status": row[5],
             "text": row[6] or "",
+            "clean_text": meeting_notes.clean_text(row[6]),
             "stt_ms": row[7],
             "voice_activity": bool(row[9]),
         }
@@ -496,7 +496,10 @@ class MeetingService:
             _, meetings = self._vault(vault_path)
             try:
                 self._rewrite_transcript(session_id)
-                summary = session[5] or self._make_summary(session_id)
+                links = session[12]
+                summary = session[5]
+                if not summary:
+                    summary, links = self._linked_summary(session_id)
             except Exception:
                 with self._connect() as db:
                     db.execute("UPDATE meeting_sessions SET status='summary_failed' WHERE id=?", (session_id,))
@@ -507,8 +510,8 @@ class MeetingService:
             if meetings is None:
                 with self._connect() as db:
                     db.execute(
-                        "UPDATE meeting_sessions SET summary=?,ended_at=COALESCE(ended_at,?),status='needs_vault' WHERE id=?",
-                        (summary, time.time(), session_id),
+                        "UPDATE meeting_sessions SET summary=?,summary_links=?,ended_at=COALESCE(ended_at,?),status='needs_vault' WHERE id=?",
+                        (summary, links, time.time(), session_id),
                     )
                 result = self.get(session_id)["session"]
                 result["needs_vault"] = True
@@ -517,8 +520,8 @@ class MeetingService:
             session["chunks"] = self._all_chunks(session_id)
             with self._connect() as db:
                 db.execute(
-                    "UPDATE meeting_sessions SET summary=?,status='exporting' WHERE id=?",
-                    (summary, session_id),
+                    "UPDATE meeting_sessions SET summary=?,summary_links=?,status='exporting' WHERE id=?",
+                    (summary, links, session_id),
                 )
             date = datetime.fromtimestamp(session["started_at"]).strftime("%Y-%m-%d")
             filename = f"{date} {self._safe_title(session['title'])} [{session_id[:8]}].md"
@@ -540,6 +543,24 @@ class MeetingService:
                     (time.time(), summary, str(note_path), session_id),
                 )
             return self.get(session_id)["session"]
+
+    def _linked_summary(self, session_id: str) -> tuple[str, str]:
+        """Write the summary, then split off where each line came from.
+
+        The second value is the JSON kept in ``summary_links``.
+        """
+        raw = self._make_summary(session_id)
+        summary, links = meeting_notes.link_summary(
+            raw, self._notes(session_id), self._all_chunks(session_id)
+        )
+        if not summary:
+            raise ValueError("summary returned no text")
+        return summary, json.dumps(links, ensure_ascii=False)
+
+    def _notes(self, session_id: str) -> str:
+        with self._connect() as db:
+            row = db.execute("SELECT notes FROM meeting_sessions WHERE id=?", (session_id,)).fetchone()
+        return (row[0] or "") if row else ""
 
     def _make_summary(self, session_id: str) -> str:
         if self.summarize is None:
@@ -572,7 +593,8 @@ class MeetingService:
                 current = f"{current}\n{line}".strip() if current else line
         if current:
             sections.append(current)
-        summaries = self._summarize_all(sections)
+        notes = self._notes(session_id)
+        summaries = self._summarize_all(sections, notes)
         if not all(isinstance(value, str) and value.strip() for value in summaries):
             raise ValueError("summary returned no text")
         for _ in range(MAX_SUMMARY_ROUNDS):
@@ -593,19 +615,22 @@ class MeetingService:
                 groups.append(current)
             if len(groups) >= len(summaries):
                 raise ValueError("summary did not converge")
-            summaries = self._summarize_all(groups)
+            summaries = self._summarize_all(groups, notes)
             if not all(isinstance(value, str) and value.strip() for value in summaries):
                 raise ValueError("summary returned no text")
         raise ValueError("summary exceeded bounded synthesis rounds")
 
-    def _summarize_all(self, texts: list[str]) -> list[str]:
+    def _summarize_all(self, texts: list[str], notes: str = "") -> list[str]:
         """Summarize one synthesis round.
 
         Only the round that produces the single remaining summary asks for the
         structured form. Intermediate rounds stay plain so the headings are
-        written once, over the whole meeting.
+        written once, over the whole meeting. That round also sees the typed
+        notes, so the summary can say which typed line a point belongs to.
         """
         mode = "final" if len(texts) == 1 else "section"
+        if mode == "final" and self._summarize_takes_mode:
+            texts = [meeting_notes.summary_input(texts[0], notes)]
         return [self._summarize(text, mode) for text in texts]
 
     def _summarize(self, text: str, mode: str) -> str:
@@ -715,11 +740,11 @@ class MeetingService:
                 raise ValueError("Unknown meeting session")
             if row[0] not in _ENDED_STATUSES:
                 raise ValueError("Meeting has not ended")
-            summary = self._make_summary(session_id)
+            summary, links = self._linked_summary(session_id)
             with self._connect() as db:
                 db.execute(
-                    "UPDATE meeting_sessions SET summary=?,summary_edited=0,updated_at=? WHERE id=?",
-                    (summary, time.time(), session_id),
+                    "UPDATE meeting_sessions SET summary=?,summary_links=?,summary_edited=0,updated_at=? WHERE id=?",
+                    (summary, links, time.time(), session_id),
                 )
             self._apply_auto_title(session_id, summary)
             self._rewrite_note(session_id)
@@ -826,6 +851,7 @@ class MeetingService:
                     "seq": value[0], "source_path": value[1], "offset_s": value[2], "duration_s": value[3], "speaker": value[4],
                     "voice_activity": bool(value[5]), "status": value[6], "text": value[7], "stt_ms": value[8],
                     "error_code": value[9], "retained_path": value[10],
+                    "clean_text": meeting_notes.clean_text(value[7]),
                 }
                 for value in rows
             ]
@@ -834,10 +860,93 @@ class MeetingService:
                 "status": row[4], "summary": row[5], "note_path": row[6], "transcript_path": row[7],
                 "notes": row[8] or "", "title_source": row[9] or "user",
                 "summary_edited": bool(row[10]), "updated_at": row[11],
+                "links": self._json_list(row[12]),
+                "todos": meeting_notes.todos(row[5] or "", self._json_list(row[13])),
                 "chunk_count": count, "chunks": chunks,
             }
             next_offset = offset + len(chunks) if offset + len(chunks) < count else None
             return {"session": session, "next_offset": next_offset}
+
+    @staticmethod
+    def _json_list(value: str | None) -> list[Any]:
+        """A stored JSON list. A meeting from an older build has none."""
+        if not value:
+            return []
+        try:
+            stored = json.loads(value)
+        except ValueError:
+            return []
+        return stored if isinstance(stored, list) else []
+
+    def set_todo(self, session_id: str, text: Any, done: Any) -> dict[str, Any]:
+        """Tick or untick one to-do. The summary text itself never changes."""
+        session_id = self._session_id(session_id)
+        text = self._body(text, "to-do", MAX_SUMMARY_CHARS).strip()
+        if not isinstance(done, bool):
+            raise ValueError("done must be a boolean")
+        with self._lock:
+            with self._connect() as db:
+                row = db.execute(
+                    "SELECT summary,done_items FROM meeting_sessions WHERE id=?", (session_id,)
+                ).fetchone()
+                if row is None:
+                    raise ValueError("Unknown meeting session")
+                current = {item.casefold() for item in meeting_notes.action_items(row[0] or "")}
+                key = text.casefold()
+                if key not in current:
+                    raise ValueError("Unknown meeting to-do")
+                # Only items still in the summary are kept, so the list stays small.
+                finished = {item for item in self._json_list(row[1]) if item in current} - {key}
+                if done:
+                    finished.add(key)
+                db.execute(
+                    "UPDATE meeting_sessions SET done_items=? WHERE id=?",
+                    (json.dumps(sorted(finished), ensure_ascii=False), session_id),
+                )
+            return self.get(session_id)["session"]
+
+    def open_todos(self, limit: int = MAX_PAGE_SIZE) -> list[dict[str, Any]]:
+        """What the person still has to do from recent meetings, newest first."""
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= MAX_PAGE_SIZE:
+            raise ValueError("Invalid meeting list limit")
+        with self._lock, self._connect() as db:
+            rows = db.execute(
+                """SELECT id,title,started_at,summary,done_items FROM meeting_sessions
+                   WHERE summary IS NOT NULL ORDER BY started_at DESC, id DESC LIMIT ?""",
+                (MAX_PAGE_SIZE,),
+            ).fetchall()
+        found = [
+            {"session_id": row[0], "title": row[1], "started_at": row[2], **item}
+            for row in rows
+            for item in meeting_notes.todos(row[3], self._json_list(row[4]))
+            if item["mine"] and not item["done"]
+        ]
+        return found[:limit]
+
+    def export(self, session_id: str, *, fmt: str = "txt", exact: bool = False) -> dict[str, Any]:
+        """The transcript as one file's name and text. The app writes the file.
+
+        This only reads, so it does not wait for the service lock: a transcript
+        can be saved while another meeting is still being summarized.
+        """
+        session_id = self._session_id(session_id)
+        if fmt not in meeting_notes.EXPORT_FORMATS:
+            raise ValueError("Invalid transcript format")
+        if not isinstance(exact, bool):
+            raise ValueError("exact must be a boolean")
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT title,started_at FROM meeting_sessions WHERE id=?", (session_id,)
+            ).fetchone()
+        if row is None:
+            raise ValueError("Unknown meeting session")
+        session = {"title": row[0], "started_at": row[1], "chunks": self._all_chunks(session_id)}
+        if not any((chunk["text"] or "").strip() for chunk in session["chunks"]):
+            raise ValueError("Meeting has no transcript yet")
+        return {
+            "filename": meeting_notes.export_filename(row[0], fmt),
+            "content": meeting_notes.export_transcript(session, fmt=fmt, exact=exact),
+        }
 
     def list_sessions(self, limit: int = MAX_PAGE_SIZE) -> list[dict[str, Any]]:
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= MAX_PAGE_SIZE:

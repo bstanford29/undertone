@@ -295,12 +295,13 @@ def _call_ollama(
     keep_alive: Any = DEFAULT_KEEP_ALIVE,
     context: dict[str, str] | None = None,
     num_ctx: int = DEFAULT_NUM_CTX,
+    timeout: float = 60,
 ) -> str:
     req = _ollama_request(
         system_prompt, raw, model, ollama_url, keep_alive, context, num_ctx, False
     )
     try:
-        with _ollama_opener().open(req, timeout=60) as resp:
+        with _ollama_opener().open(req, timeout=timeout) as resp:
             data = json.load(resp)
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
