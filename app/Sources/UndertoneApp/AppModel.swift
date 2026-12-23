@@ -2374,11 +2374,6 @@ final class AppModel: ObservableObject {
         pillHovered = hovered
     }
 
-    /// Undo AI edit is possible: there is an insertion with a raw version.
-    var canUndoLastInsert: Bool {
-        lastInsertedText != nil && lastInsertTarget != nil && lastInsertedRawText != nil
-    }
-
     /// The model the current cleanup level runs on, for the Cleaning ribbon.
     var workingModelName: String? {
         switch cleanupLevel {
@@ -2393,7 +2388,7 @@ final class AppModel: ObservableObject {
         FlowBarDock.RibbonInputs(
             pillState: pillState, locked: dictationLocked,
             commandMode: commandMode, workingNote: workingNote,
-            workingModel: workingModelName, canUndo: canUndoLastInsert || previewMode,
+            workingModel: workingModelName,
             canExplainGuard: lastGuardRowID != nil || previewMode, errorOffersRetry: errorOffersRetry,
             canUndoLearning: canUndoPendingLearning || previewMode,
             recordingHovered: recordingHovered,
@@ -2409,7 +2404,6 @@ final class AppModel: ObservableObject {
     func performRibbonAction(_ action: RibbonAction) {
         guard !previewMode else { return }
         switch action {
-        case .undo: insertLast(raw: true)
         case .insertAgain: insertLast()
         case .why: openHistory(rowID: lastGuardRowID)
         case .stop: stopMeetingCapture()

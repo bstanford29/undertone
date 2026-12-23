@@ -53,6 +53,8 @@ struct MeetingPillLayout: Equatable, Sendable {
 struct MeetingPill: View {
     let layout: MeetingPillLayout
     @ObservedObject var meetings: MeetingModel
+    /// True while the pill is tucked away, when nobody sees the meters move.
+    var asleep = false
     @Environment(\.accessibilityReduceMotion) private var reduced
     private let mic = Color(red: 0.27, green: 0.85, blue: 1)
     private let system = Color(red: 0.76, green: 0.65, blue: 1)
@@ -65,7 +67,7 @@ struct MeetingPill: View {
             shape.fill(LinearGradient(colors: [Color(white: 0.09), Color(white: 0.045)],
                                       startPoint: .topLeading, endPoint: .bottomTrailing))
                 .overlay(shape.strokeBorder(.white.opacity(0.15)))
-            TimelineView(.periodic(from: .now, by: reduced ? 0.25 : 1.0 / 30)) { context in
+            TimelineView(.periodic(from: .now, by: asleep ? 1 : reduced ? 0.25 : 1.0 / 30)) { context in
                 let now = ProcessInfo.processInfo.systemUptime
                 let phase = reduced ? 0 : context.date.timeIntervalSinceReferenceDate
                     .truncatingRemainder(dividingBy: 1.85) / 1.85

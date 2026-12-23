@@ -45,8 +45,6 @@ enum RibbonDot: Equatable, Sendable {
 /// A button inside the ribbon. Each one runs an action that already exists
 /// elsewhere in the app, so the ribbon adds no new behavior of its own.
 enum RibbonAction: Equatable, Sendable {
-    /// Undo AI edit, the ⌥⇧Z path.
-    case undo
     /// Opens the History row the 60% guard kept raw.
     case why
     /// Insert last again, the ⌥⇧V path.
@@ -60,7 +58,7 @@ enum RibbonAction: Equatable, Sendable {
 
     var title: String {
         switch self {
-        case .undo, .undoLearning: return "Undo"
+        case .undoLearning: return "Undo"
         case .why: return "Why?"
         case .insertAgain: return "Insert again"
         case .stop: return ""
@@ -70,7 +68,6 @@ enum RibbonAction: Equatable, Sendable {
 
     var shortcut: String? {
         switch self {
-        case .undo: return "⌥⇧Z"
         case .insertAgain: return "⌥⇧V"
         case .why, .stop, .openMeetings, .undoLearning: return nil
         }
@@ -81,7 +78,6 @@ enum RibbonAction: Equatable, Sendable {
 
     var accessibilityLabel: String {
         switch self {
-        case .undo: return "Undo AI edit, Option Shift Z"
         case .why: return "Why was the text kept raw"
         case .insertAgain: return "Insert again, Option Shift V"
         case .stop: return "Stop recording"
@@ -316,6 +312,8 @@ enum FlowBarMetrics {
     static let nubFadeDuration: TimeInterval = 0.140
     static let labelFadeDuration: TimeInterval = 0.140
     static let reducedMotionFade: TimeInterval = 0.120
+    /// How long the meeting pill takes to fade out of sight, and back.
+    static let tuckDuration: TimeInterval = 0.220
     static let pulsePeriod: TimeInterval = 1.2
 
     // Holds. A hovered ribbon stays up past these until the pointer leaves.
@@ -520,7 +518,6 @@ enum FlowBarDock {
         var workingNote: String?
         /// The cleanup model for the current level, such as "qwen3.5".
         var workingModel: String?
-        var canUndo = false
         var canExplainGuard = false
         var errorOffersRetry = false
         /// A learned word can still be undone from its notice.
@@ -555,9 +552,8 @@ enum FlowBarDock {
             return RibbonSpec(pieces)
         case .inserted(let totalMS):
             let reading = TimeText.duration(milliseconds: totalMS)
-            var pieces: [RibbonPiece] = [.glyph(.check), .mono(reading, reserve: reading)]
-            if inputs.canUndo { pieces.append(.button(.undo)) }
-            return RibbonSpec(pieces)
+            // No button: ⌥⇧Z and the menu still undo the cleanup.
+            return RibbonSpec([.glyph(.check), .mono(reading, reserve: reading)])
         case .guarded:
             var pieces: [RibbonPiece] = [.glyph(.warning), .text("Kept raw")]
             if inputs.canExplainGuard { pieces.append(.button(.why)) }
