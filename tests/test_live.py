@@ -163,6 +163,8 @@ class HelperTests(unittest.TestCase):
     def test_a_unit_never_closes_before_a_correction_lead(self):
         words = "book it for Tuesday. Sorry, Wednesday at two. Thanks a lot.".split()
         self.assertEqual(plan_word_units(words, min_words=3, max_words=40), [8, 3])
+        words = "put the notes in the wiki. Actually, let's email them. Thanks a lot.".split()
+        self.assertEqual(plan_word_units(words, min_words=3, max_words=40), [10, 3])
         # Only "No" of "No wait" was decoded so far: the unit still waits.
         self.assertEqual(plan_word_units("send the report on Tuesday. No".split(), min_words=3, max_words=40), [])
 

@@ -291,6 +291,18 @@ def set_replacement(phrase: str, replacement: str) -> dict[str, Any]:
         return data
 
 
+def remove_replacement(phrase: str) -> dict[str, Any]:
+    """Remove one shortcut by its phrase, in any case. An unknown phrase changes nothing."""
+    with _dictionary_lock():
+        data = _load_dictionary()
+        key = phrase.strip().casefold()
+        kept = {name: text for name, text in data["replacements"].items() if str(name).strip().casefold() != key}
+        if len(kept) != len(data["replacements"]):
+            data["replacements"] = kept
+            _save_dictionary(data)
+        return data
+
+
 def vocab_prompt(dictionary: dict[str, Any] | None = None) -> str:
     dictionary = load_dictionary() if dictionary is None else dictionary
     terms = dictionary.get("terms", [])
