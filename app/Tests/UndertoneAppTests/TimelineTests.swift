@@ -136,6 +136,14 @@ final class SettingsAndSetupTests: XCTestCase {
         XCTAssertTrue(CleanupExample.example(level: "medium", tidy: false).text.contains("No wait"))
     }
 
+    func testRemovedKindsDecodeAndReadPlainly() throws {
+        let json = #"{"id":20,"days":7,"dictations":2,"kinds":[{"kind":"um_uh","count":9,"kept":false},{"kind":"like","count":1,"kept":true},{"kind":"new_kind","count":3,"kept":false}]}"#
+        let kinds = try XCTUnwrap(JSONDecoder().decode(EngineResponse.self, from: Data(json.utf8)).kinds)
+        XCTAssertEqual(kinds.map(\.countText), ["9 times", "about once", "about 3 times"])
+        XCTAssertEqual(kinds.map(\.kept), [false, true, false])
+        XCTAssertNil(kinds[2].name)
+    }
+
     func testPreviewCanOpenOnePage() {
         XCTAssertEqual(AppPage.initialPreview(arguments: ["app", "--page", "words"]), .words)
         XCTAssertNil(AppPage.initialPreview(arguments: ["app", "--page"]))

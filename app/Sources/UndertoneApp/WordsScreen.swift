@@ -18,6 +18,8 @@ struct WordsScreen: View {
     @State private var replacements: [String: String] = [:]
     @State private var corrections: [String: String] = [:]
     @State private var contextCorrections: [String: String] = [:]
+    /// Empty until the engine answers, and with an engine too old to count.
+    @State private var removed: [RemovedKind] = []
     @State private var newPhrase = ""
     @State private var newText = ""
     @State private var errorMessage: String?
@@ -49,6 +51,13 @@ struct WordsScreen: View {
                 }
                 ForEach(model.learnedSuggestions) { suggestion in
                     question(suggestion).padding(.top, 20)
+                }
+                if !removed.isEmpty {
+                    section("What it leaves out", model.tidySpeech
+                            ? "Said in the last week, and not typed. Turn one off to keep it."
+                            : "To choose these, turn on \u{201C}Sort out how I think out loud\u{201D} in Settings.") {
+                        ForEach(removed) { kind in removedRow(kind) }
+                    }
                 }
                 section("Fixes it picked up", "From words you corrected after it typed them.") {
                     if fixes.isEmpty {
@@ -163,6 +172,21 @@ struct WordsScreen: View {
         }
     }
 
+    @ViewBuilder
+    private func removedRow(_ kind: RemovedKind) -> some View {
+        if let name = kind.name {
+            row {
+                Text(name)
+                Spacer(minLength: 12)
+                Text(kind.countText).font(Theme.body).monospacedDigit().foregroundStyle(Theme.secondary)
+                Toggle("Leave out \(name)", isOn: Binding(get: { !kind.kept }, set: { setKept(kind.kind, !$0) }))
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+                    .disabled(!model.tidySpeech)
+            }
+        }
+    }
+
     private var addRow: some View {
         row {
             TextField("Name or phrase", text: $newPhrase).frame(maxWidth: 240).onSubmit(add)
@@ -180,12 +204,15 @@ struct WordsScreen: View {
 
     private func load() async {
         if model.previewMode {
+            removed = PreviewFixtures.removedKinds
             terms = PreviewFixtures.terms
             replacements = PreviewFixtures.replacements
             corrections = PreviewFixtures.corrections
             contextCorrections = PreviewFixtures.contextCorrections
             return
         }
+        // An older engine has no such operation, and the section stays away.
+        removed = (try? await model.engine.request(op: "speech.removed", fields: ["days": .number(7)]))?.kinds ?? []
         do {
             apply(try await model.engine.request(op: "dictionary.list"))
             errorMessage = nil
@@ -199,6 +226,12 @@ struct WordsScreen: View {
         replacements = response.replacements ?? replacements
         corrections = response.corrections ?? corrections
         contextCorrections = response.contextCorrections ?? contextCorrections
+    }
+
+    private func setKept(_ kind: String, _ kept: Bool) {
+        guard let index = removed.firstIndex(where: { $0.kind == kind }) else { return }
+        removed[index].kept = kept
+        model.saveSetting("keep_spoken", .array(removed.filter(\.kept).map { .string($0.kind) }))
     }
 
     /// A name alone goes to the vocabulary. With a second text it becomes a
