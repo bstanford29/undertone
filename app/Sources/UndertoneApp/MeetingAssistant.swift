@@ -246,8 +246,9 @@ struct MeetingAnswerView: View {
                             if answer.points.isEmpty { sources(answer.sources) }
                         }
                     }
-                    ForEach(Array(answer.points.enumerated()), id: \.offset) { _, point in
-                        ThemeDivider()
+                    ForEach(Array(answer.points.enumerated()), id: \.offset) { index, point in
+                        // The search box already draws a line above the first part.
+                        if index > 0 || !answer.text.isEmpty { ThemeDivider() }
                         VStack(alignment: .leading, spacing: 2) {
                             Text(point.text).font(.system(size: 16)).lineSpacing(4).textSelection(.enabled)
                             sources(point.sources)
