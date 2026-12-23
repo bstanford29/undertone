@@ -25,11 +25,13 @@ class ReviewTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.breaks = ""
+        self.keep_alives = set()
 
     def add(self, raw, clean="", app="test.app"):
         return history.record(raw, clean or raw, 0, 0, 0, 0, "type", 1.0, app_bundle_id=app)
 
     def fake_model(self, system, raw, model, url, keep_alive, context=None, num_ctx=None):
+        self.keep_alives.add((model, keep_alive))
         knows = '"to be honest"' in system
         if knows and self.breaks and self.breaks in raw:
             return raw.replace(self.breaks, "")
@@ -66,6 +68,12 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(review.active_profile(), [])
         self.assertEqual(self.run_review()["learned"], 0)
         self.assertEqual(review.active_profile(), [])
+
+    def test_a_model_the_app_uses_stays_loaded_as_configured(self):
+        self.fill()
+        config.CONFIG_PATH.write_text("ollama_keep_alive: -1\n")
+        self.run_review()
+        self.assertEqual(self.keep_alives, {("qwen3.5:latest", -1), ("gemma4:31b", -1)})
 
     def test_a_profile_that_loses_content_is_not_kept(self):
         self.fill()

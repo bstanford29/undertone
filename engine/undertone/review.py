@@ -377,6 +377,10 @@ def run(check: Callable[[], None] = lambda: None) -> dict[str, Any]:
     config = settings.load_config()
     words = dictionary.load_dictionary()
     big = config["review_model"] or config["cleanup_high_model"]
+    # A model the app also uses keeps the user's own setting: a shorter one here
+    # would unload it, and the next dictation or summary would wait for it.
+    shared = big in (config["cleanup_model"], config["cleanup_high_model"])
+    config["review_keep_alive"] = config["ollama_keep_alive"] if shared else "5m"
     current = active_profile()
     rows = _rows()
     study, held = split_rows(rows)
@@ -386,7 +390,7 @@ def run(check: Callable[[], None] = lambda: None) -> dict[str, Any]:
     def cleaner(items: list[Item], model: str | None = None) -> Callable[[str], dict[str, Any]]:
         setup = with_profile({**config, "tidy_speech": True}, items)
         if model:
-            setup.update(cleanup_model=model, cleanup_fallback_model="", ollama_keep_alive="5m")
+            setup.update(cleanup_model=model, cleanup_fallback_model="", ollama_keep_alive=config["review_keep_alive"])
         return lambda raw: cleanup.clean_result(raw, "medium", words, setup)
 
     everyday, careful = cleaner(current), cleaner(current, big)
