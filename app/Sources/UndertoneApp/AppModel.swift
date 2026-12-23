@@ -1737,7 +1737,12 @@ final class AppModel: ObservableObject {
 
     func openWindow<Content: View>(_ title: String, @ViewBuilder content: () -> Content) {
         if !previewMode { externalTarget = captureExternalTarget() }
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: previewMode ? 1200 : 850, height: previewMode ? 900 : 560), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        // macOS keeps a titled window no taller than the screen, so a preview
+        // capture of a whole page (`--height`) uses a window without a title.
+        let tallCapture = previewMode && CommandLine.arguments.contains("--height")
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: previewMode ? 1200 : 850, height: previewMode ? 900 : 560),
+                              styleMask: tallCapture ? [.borderless] : [.titled, .closable, .resizable],
+                              backing: .buffered, defer: false)
         window.title = title
         window.contentView = NSHostingView(rootView: content().environmentObject(self))
         window.center(); window.makeKeyAndOrderFront(nil)

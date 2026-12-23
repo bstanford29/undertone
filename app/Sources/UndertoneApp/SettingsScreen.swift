@@ -48,7 +48,7 @@ struct SettingsScreen: View {
             .padding(.bottom, 48)
             .themeColumn(Theme.settingsWidth)
         }
-        .toggleStyle(.switch)
+        .toggleStyle(ThemeSwitchStyle())
         .task { await model.loadSettings() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             microphone = AudioInputDevices.defaultInputName()

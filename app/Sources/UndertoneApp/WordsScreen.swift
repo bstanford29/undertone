@@ -180,8 +180,7 @@ struct WordsScreen: View {
                 Spacer(minLength: 12)
                 Text(kind.countText).font(Theme.body).monospacedDigit().foregroundStyle(Theme.secondary)
                 Toggle("Leave out \(name)", isOn: Binding(get: { !kind.kept }, set: { setKept(kind.kind, !$0) }))
-                    .toggleStyle(.switch)
-                    .labelsHidden()
+                    .toggleStyle(ThemeSwitchStyle())
                     .disabled(!model.tidySpeech)
             }
         }
