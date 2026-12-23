@@ -158,6 +158,13 @@ enum PreviewFixtures {
     I will send v4 to Priya on Tuesday. Two fields in the intake form still need names. Who can pick those?
     """)
 
+    static let upcomingMeetings = [
+        UpcomingMeeting(id: "preview-next", title: "Quarterly planning", startsAt: Date(timeIntervalSince1970: now + 19 * 60),
+                        endsAt: Date(timeIntervalSince1970: now + 49 * 60), people: ["Priya", "Jordan"]),
+        UpcomingMeeting(id: "preview-later", title: "Northwind check-in", startsAt: Date(timeIntervalSince1970: now + 100 * 60),
+                        endsAt: Date(timeIntervalSince1970: now + 130 * 60), people: ["Sam"]),
+    ]
+
     static let openTodos = [
         MeetingTodo(text: "You send v4 to Priya on Tuesday.", done: false, mine: true,
                     sessionID: "preview-quarterly", title: "Quarterly planning", startedAt: now - 3 * 86_400),
