@@ -20,6 +20,8 @@
 	<string>14</string>
 	<key>LSUIElement</key>
 	<false/>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Undertone shows your next meeting and what is still open from last time. It only reads your calendar, and nothing leaves this Mac.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Undertone needs the microphone to transcribe your dictation locally.</string>
 	<key>NSAudioCaptureUsageDescription</key>

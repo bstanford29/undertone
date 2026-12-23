@@ -98,6 +98,7 @@ final class MeetingModel: ObservableObject {
     let engine: EngineClient
     let recorder: MeetingRecorder
     let assistant: MeetingAssistant
+    let calendar: MeetingCalendar
     let previewMode: Bool
     @Published private(set) var state: State = .idle
     @Published private(set) var currentSession: MeetingSession?
@@ -185,6 +186,7 @@ final class MeetingModel: ObservableObject {
          manifestURL: URL? = nil) {
         self.engine = engine
         assistant = MeetingAssistant(engine: assistantEngine ?? engine, previewMode: previewMode)
+        calendar = MeetingCalendar(previewMode: previewMode)
         self.previewMode = previewMode
         self.recorder = recorder
         if let manifestURL {
@@ -210,7 +212,11 @@ final class MeetingModel: ObservableObject {
         pollTask?.cancel()
     }
 
-    func start(title: String? = nil, callPID: pid_t? = nil) {
+    /// `planID` names the calendar meeting these notes were prepared for. A
+    /// recording that starts without one, from the pill or a shortcut, takes the
+    /// title and plan of the calendar meeting happening now, if there is exactly one.
+    func start(title: String? = nil, callPID: pid_t? = nil, notes: String = "", planID: String? = nil,
+               usesCalendar: Bool = true) {
         guard !previewMode else { errorMessage = "Preview mode does not start capture."; return }
         guard canStartMeeting?() ?? true else {
             errorMessage = "Stop dictation before starting meeting capture."
@@ -225,6 +231,12 @@ final class MeetingModel: ObservableObject {
             errorMessage = MeetingRecorderError.permissions(MeetingRecorder.permissionStatus()).localizedDescription
             return
         }
+        var title = title, notes = notes, planID = planID
+        if planID == nil, usesCalendar, let now = calendar.current() {
+            title = now.meeting.title
+            notes = now.plan
+            planID = now.meeting.id
+        }
         activeLoadToken = nil
         pausedAt = nil
         activeCallPID = callPID
@@ -235,7 +247,7 @@ final class MeetingModel: ObservableObject {
         recordingStartedAt = nil
         microphoneLevel = 0
         systemAudioLevel = 0
-        Task { [weak self] in
+        Task { [weak self, title, notes, planID] in
             guard let self else { return }
             do {
                 var fields: [String: JSONValue] = [:]
@@ -243,8 +255,15 @@ final class MeetingModel: ObservableObject {
                     fields["title"] = .string(title)
                 }
                 let response = try await engine.request(op: "meeting.start", fields: fields)
-                guard let session = self.session(from: response) else {
+                guard var session = self.session(from: response) else {
                     throw EngineClientError.protocolViolation("meeting.start returned no session")
+                }
+                if !notes.isEmpty {
+                    session.notes = notes
+                    // The plan stays on file until its lines are safely in the notes.
+                    save(sessionID: session.sessionID, title: nil, notes: notes, summary: nil) { [calendar] in
+                        if let planID { calendar.removePlan(planID) }
+                    }
                 }
                 currentSession = session
                 pending.removeAll()
@@ -316,7 +335,7 @@ final class MeetingModel: ObservableObject {
     func resumeLast() {
         guard let last = lastAutoStop else { return }
         lastAutoStop = nil
-        start(title: last.title)
+        start(title: last.title, usesCalendar: false)
     }
 
     /// Hides the card for this exact detection. A different call, or the same
@@ -422,6 +441,14 @@ final class MeetingModel: ObservableObject {
         guard let pausedAt else { return }
         recordingStartedAt = recordingStartedAt?.addingTimeInterval(max(0, now.timeIntervalSince(pausedAt)))
         self.pausedAt = nil
+    }
+
+    /// The whole notes and to-dos of a meeting from the list, without opening it.
+    func notes(of session: MeetingSession) async -> MeetingSession? {
+        guard !previewMode else { return session }
+        return try? await engine.request(op: "meeting.get", fields: [
+            "session_id": .string(session.sessionID), "limit": .number(1),
+        ]).session
     }
 
     // MARK: To-dos
@@ -651,7 +678,8 @@ final class MeetingModel: ObservableObject {
         }
     }
 
-    private func save(sessionID: String, title: String?, notes: String?, summary: String?) {
+    private func save(sessionID: String, title: String?, notes: String?, summary: String?,
+                      saved: (@MainActor () -> Void)? = nil) {
         guard !previewMode else {
             applyLocalEdit(sessionID: sessionID, title: title, notes: notes, summary: summary)
             return
@@ -664,6 +692,7 @@ final class MeetingModel: ObservableObject {
                 let response = try await engine.meetingUpdate(sessionID: sessionID, title: title,
                                                               notes: notes, summary: summary)
                 if let updated = response.session { apply(updated) }
+                saved?()
             } catch {
                 errorMessage = "Meeting edit not saved: \(error.localizedDescription)"
             }

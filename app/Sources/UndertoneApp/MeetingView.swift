@@ -26,6 +26,8 @@ struct MeetingView: View {
     @State private var downloadFormat = MeetingTranscriptFormat.text
     @State private var downloadExact = false
     @State private var pageQuestion = ""
+    /// The calendar meeting whose page is open before it starts.
+    @State private var preparing: UpcomingMeeting?
     /// The moment to show once the meeting an answer points at has loaded.
     @State private var pendingJump: MeetingAnswerSource?
     @FocusState private var searchFocused: Bool
@@ -90,6 +92,11 @@ struct MeetingView: View {
                     problemBanner
                     if let session = detailSession {
                         if isLive(session) { livePage(session) } else { finishedPage(session) }
+                    } else if let preparing {
+                        MeetingBeforePage(calendar: meetings.calendar, meetings: meetings, meeting: preparing,
+                                          back: { self.preparing = nil },
+                                          openSession: { self.preparing = nil; open($0) })
+                            .id(preparing.id)
                     } else if selectedSessionID != nil {
                         backButton
                         Text("Opening meeting…").foregroundStyle(Theme.secondary).padding(.top, 12)
@@ -118,6 +125,7 @@ struct MeetingView: View {
         .background(findShortcut)
         .task {
             syncSelection()
+            meetings.calendar.refresh()
             await meetings.loadSessions()
             if model.previewMode { showPreviewPage() }
             syncDrafts()
@@ -129,7 +137,10 @@ struct MeetingView: View {
         .onChange(of: meetings.currentSession?.id) { _, _ in syncSelection() }
         .onChange(of: meetings.canLoadSession) { _, _ in syncSelection() }
         .onChange(of: meetings.needsRecovery) { _, _ in syncSelection() }
-        .onChange(of: detailSession?.id) { _, _ in resetPage(); syncDrafts(); finishJump() }
+        .onChange(of: detailSession?.id) { _, id in
+            if id != nil { preparing = nil }
+            resetPage(); syncDrafts(); finishJump()
+        }
         .onChange(of: detailSession?.title) { _, title in
             if !titleFocused, let title { titleDraft = title }
         }
@@ -212,6 +223,9 @@ struct MeetingView: View {
     /// Everything under the search box, unless an answer is showing there.
     private var meetingList: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if meetings.searchQuery.isEmpty {
+                UpcomingMeetingsSection(calendar: meetings.calendar, open: { preparing = $0 })
+            }
             if meetings.searchQuery.isEmpty, !meetings.openTodos.isEmpty {
                 heading("You said you would").padding(.top, 28)
                 ForEach(meetings.openTodos) { todo in
@@ -982,12 +996,14 @@ struct MeetingView: View {
         summaryDraft = session.summary ?? ""
     }
 
-    /// Preview only: `--meeting` with live, catchup, notes, source,
+    /// Preview only: `--meeting` with list, before, live, catchup, notes, source,
     /// transcript, download, ask, email or answer opens one page, so each can be captured in light and dark.
     private func showPreviewPage() {
         let arguments = ProcessInfo.processInfo.arguments
         guard let index = arguments.firstIndex(of: "--meeting"), arguments.indices.contains(index + 1) else { return }
         let page = arguments[index + 1]
+        if page == "list" { return }
+        if page == "before" { preparing = meetings.calendar.meetings.first; return }
         if page == "answer" {
             meetings.searchQuery = "What is Northwind waiting on?"
             askEverywhere()
