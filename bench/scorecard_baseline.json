@@ -1,11 +1,11 @@
 {
  "medium/qwen3.5:27b-nvfp4": {
-  "commit": "cc0ef3f",
+  "commit": "26ee5dd",
   "metrics": {
    "Brain-dump tidy cases": [
-    30,
-    34,
-    "842cd4405974"
+    47,
+    50,
+    "a67b76119ce0"
    ],
    "Fix sticks, long dictation": [
     19,
@@ -38,6 +38,47 @@
     "1ded41b414c3"
    ]
   },
-  "saved": "2026-12-06"
+  "saved": "2026-12-22"
+ },
+ "medium/qwen3.5:latest": {
+  "commit": "26ee5dd",
+  "metrics": {
+   "Brain-dump tidy cases": [
+    43,
+    50,
+    "a67b76119ce0"
+   ],
+   "Fix sticks, long dictation": [
+    17,
+    19,
+    "1ded41b414c3"
+   ],
+   "Fix sticks, short dictation": [
+    18,
+    19,
+    "1ded41b414c3"
+   ],
+   "Unrelated text left alone": [
+    7,
+    7,
+    "1ded41b414c3"
+   ],
+   "Whole loop, long dictation": [
+    17,
+    19,
+    "1ded41b414c3"
+   ],
+   "Whole loop, short dictation": [
+    18,
+    19,
+    "1ded41b414c3"
+   ],
+   "Word fix is noticed": [
+    19,
+    19,
+    "1ded41b414c3"
+   ]
+  },
+  "saved": "2026-12-22"
  }
 }

@@ -5,6 +5,8 @@ from typing import Any
 
 import yaml
 
+from .cleanup import SPOKEN_KINDS
+
 CONFIG_DIR = Path.home() / ".undertone"
 CONFIG_PATH = CONFIG_DIR / "config.yaml"
 
@@ -34,6 +36,8 @@ DEFAULTS: dict[str, Any] = {
     # apply spoken self-corrections ("no wait, I mean X" becomes X). History
     # always keeps the raw transcript. Off keeps each level's earlier prompt.
     "tidy_speech": True,
+    # Kinds of spoken clutter to leave in the text, from cleanup.SPOKEN_KINDS.
+    "keep_spoken": [],
     "short_utterance_words": 6,
     "min_speech_seconds": 0.4,
     "min_speech_rms": 0.004,
@@ -115,5 +119,8 @@ def load_config() -> dict[str, Any]:
         config["learn_from_corrections"] = DEFAULTS["learn_from_corrections"]
     if not isinstance(config.get("tidy_speech"), bool):
         config["tidy_speech"] = DEFAULTS["tidy_speech"]
+
+    kept = config.get("keep_spoken")
+    config["keep_spoken"] = [kind for kind in SPOKEN_KINDS if kind in kept] if isinstance(kept, list) else []
 
     return config

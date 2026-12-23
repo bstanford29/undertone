@@ -20,8 +20,8 @@ from urllib.parse import urlparse
 
 import yaml
 
-from . import config as settings, dictionary, history, learning, meeting
-from .cleanup import OllamaModelNotFoundError
+from . import config as settings, dictionary, history, learning, meeting, removed
+from .cleanup import SPOKEN_KINDS, OllamaModelNotFoundError
 
 logger = logging.getLogger("undertone.server")
 
@@ -240,7 +240,7 @@ class Engine:
                     "model": cfg["cleanup_model"], "error_message": self.error,
                     "high": self.high_status, "high_model": cfg.get("cleanup_high_model"),
                     "keep_alive": str(cfg.get("ollama_keep_alive", "60m"))}
-        if isinstance(r.get("op"), str) and (r["op"].startswith("learning.") or r["op"].startswith("learned.")):
+        if isinstance(r.get("op"), str) and r["op"].startswith(("learning.", "learned.", "speech.")):
             # These operations use their own local lock and do not need either
             # model, so recovery remains available during model warm-up.
             return self._dispatch(r, emit=emit)
@@ -491,7 +491,7 @@ class Engine:
             booleans = {"sounds", "whisper_mode", "toggle_mode", "streaming", "pill_persistent", "stream_insert",
                         "double_tap_lock", "learn_from_corrections", "live_dictation", "tidy_speech"}
             allowed = booleans | {"cleanup_level", "hold_key", "obsidian_vault_path", "pill_edge", "pill_offset",
-                                  "app_prompt_variants"}
+                                  "app_prompt_variants", "keep_spoken"}
             if not isinstance(changes, dict) or set(changes) - allowed:
                 raise ValueError("Unsupported settings")
             for key, choices in (
@@ -507,6 +507,11 @@ class Engine:
                 changes["app_prompt_variants"]
             ):
                 raise ValueError("app_prompt_variants must map app ids to style text")
+            if "keep_spoken" in changes:
+                kept = changes["keep_spoken"]
+                if not isinstance(kept, list) or any(kind not in SPOKEN_KINDS for kind in kept):
+                    raise ValueError("keep_spoken must list known kinds")
+                changes = {**changes, "keep_spoken": [kind for kind in SPOKEN_KINDS if kind in kept]}
             if "pill_offset" in changes:
                 offset = changes["pill_offset"]
                 if isinstance(offset, bool) or not isinstance(offset, (int, float)) or not (0.0 <= float(offset) <= 1.0):
@@ -535,7 +540,8 @@ class Engine:
             return {"config": cfg}
         if op == "dictionary.list":
             return dictionary.load_dictionary()
-        if op in {"dictionary.add", "dictionary.remove", "dictionary.remove_correction", "dictionary.replace"}:
+        if op in {"dictionary.add", "dictionary.remove", "dictionary.remove_correction", "dictionary.replace",
+                  "dictionary.remove_replacement"}:
             if op == "dictionary.add":
                 term = text_field(r, "term", 200).strip()
                 if not term:
@@ -556,6 +562,8 @@ class Engine:
                 phrase = text_field(r, "phrase", 1000).strip()
                 if not phrase:
                     raise ValueError("Phrase is empty")
+                if op == "dictionary.remove_replacement":
+                    return dictionary.remove_replacement(phrase)
                 return dictionary.set_replacement(phrase, text_field(r, "replacement", 10000))
         if op == "transcribe":
             from .audio import load_wav
@@ -732,6 +740,18 @@ class Engine:
         if op in {"learned.add", "learned.ignore", "learned.never_ask"}:
             action = op.removeprefix("learned.")
             return learning.act(r.get("suggestion_id"), action)
+        if op == "speech.removed":
+            with history._connect() as db:
+                return removed.summary(db, r.get("days", 7), settings.load_config()["keep_spoken"])
+        if op == "speech.removed_row":
+            row_id = r.get("row_id")
+            if not isinstance(row_id, int) or isinstance(row_id, bool) or row_id < 1:
+                raise ValueError("row_id must be an integer")
+            with history._connect() as db:
+                row = db.execute("SELECT raw_text, clean_text FROM dictations WHERE id = ?", (row_id,)).fetchone()
+            if row is None:
+                raise ValueError("Unknown history row")
+            return {"row_id": row_id, "segments": removed.segments(row[0] or "", row[1] or "") if row[1] else []}
         if op in {"history.list", "history.last", "history.delete"}:
             with history._connect() as db:
                 db.row_factory = sqlite3.Row

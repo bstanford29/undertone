@@ -63,7 +63,7 @@ Text insertion buffers until the final result by default (`stream_insert: false`
 ## Hard rules
 
 1. **Dictation never writes the clipboard.** Dictation types synthesized Unicode keystrokes into the focused app. Remote-desktop viewers (Jump Desktop, Windows App, Screen Sharing) forward key codes, not text, so they get one real key press per character from the current keyboard layout. The Accessibility API is used only for command-mode replacement and undo, where the exact selection matters. Paste-with-restore exists behind `insert_mode: paste` in config, off by default, logged loudly. "Copy last transcript" is the only clipboard write, and only on request.
-2. **Never drop content.** If the cleaner's output is under 60% of the input word count, retry once on the fallback model, then insert the raw text with basic capitalization and mark the history row `guard_fired`.
+2. **Never drop content.** If the cleaner's output is under 60% of the input word count, retry once on the fallback model, then insert the raw text with basic capitalization and mark the history row `guard_fired`. Words removed together with a spoken correction do not count against the 60%, as long as the corrected version is still there and 40% of everything heard remains (`cleanup._model_kept_enough`).
 3. **Never answer the transcript.** The cleanup prompt keeps questions as the speaker's words. The eval flags this.
 4. **Nothing leaves the machine.** No network calls except localhost Ollama.
 5. **Keep every dictation.** History rows are never pruned automatically.
