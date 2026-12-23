@@ -246,7 +246,7 @@ enum FlowBarState {
                 return .column(column)
             }
             guard let spec = FlowBarDock.ribbon(for: inputs) else { return .nub }
-            if model.pillStyle.drawsMark, PillMoment(state: inputs.pillState, hoverOpen: false).isEnding,
+            if model.pillStyle.drawsMark(for: PillMoment(state: inputs.pillState, hoverOpen: false)),
                case .glyph = spec.pieces.first {
                 return .ribbon(RibbonSpec(Array(spec.pieces.dropFirst())))
             }
@@ -1046,7 +1046,10 @@ final class PillPanelController {
             return
         }
         let frame = state.frame(forCursor: cursor)
-        guard let screen = dragScreen ?? dockingScreen() else { return }
+        guard let screen = dragScreen ?? dockingScreen() else {
+            update()
+            return
+        }
         let visibleFrame = screen.visibleFrame
         let center = CGPoint(x: frame.midX, y: frame.midY)
         let edge: PillEdge

@@ -216,9 +216,24 @@ final class PillStyleTests: XCTestCase {
             guard case .ribbon(let spec) = FlowBarState.viewState(model: model, hovered: nil, open: false) else {
                 return XCTFail("No words for \(style)")
             }
-            XCTAssertEqual(spec.pieces.contains(.glyph(.check)), !style.drawsMark, "\(style)")
+            XCTAssertEqual(spec.pieces.contains(.glyph(.check)), !style.drawsMark(for: .done), "\(style)")
             XCTAssertTrue(spec.pieces.contains(.button(.undo)), "\(style)")
         }
+    }
+
+    @MainActor
+    func testADragPutsTheDrawingAwayAndEscapeBringsItBack() async throws {
+        let model = AppModel(previewMode: true)
+        model.pillState = .idle
+        let panel = PillPanelController(model: model, screenFrameForTesting: screen)
+        await drainMain()
+        let start = CGPoint(x: panel.panelFrameForTesting.midX, y: panel.panelFrameForTesting.midY)
+        panel.simulateMouseDownForTesting(screenPoint: start)
+        panel.simulateDragForTesting(screenPoint: CGPoint(x: start.x, y: start.y + 60))
+        XCTAssertEqual(panel.artForTesting.sceneForTesting.moment, .hidden)
+        panel.simulateDockEscapeForTesting()
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(panel.artForTesting.sceneForTesting.moment, .rest)
     }
 
     @MainActor

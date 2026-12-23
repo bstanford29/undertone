@@ -131,9 +131,15 @@ enum PillMoment: Equatable, Sendable {
 }
 
 extension PillStyle {
-    /// Styles that draw their own tick or exclamation mark, so the words leave
-    /// theirs out.
-    var drawsMark: Bool { self == .lit || self == .dot }
+    /// True when the style draws its own tick or exclamation mark for this
+    /// ending, so the words leave theirs out. Bars only has a tick.
+    func drawsMark(for moment: PillMoment) -> Bool {
+        switch self {
+        case .lit, .dot: return moment.isEnding
+        case .bars: return moment == .done
+        default: return false
+        }
+    }
 
     /// How far the words move in from the edge so they clear the drawing.
     /// The ribbon already sits `RibbonMetrics.inset` in from the panel edge.

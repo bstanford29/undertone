@@ -136,8 +136,9 @@ final class PillArtController {
 
     private static let breathKey = "breath"
 
-    /// Dims and brightens the finished picture. Core Animation runs this
-    /// outside the app, so a resting pill costs Undertone nothing.
+    /// Dims and brightens the finished picture for about a minute, then holds
+    /// it still. Core Animation runs this outside the app, but macOS still has
+    /// to redraw that strip of the screen, so it does not run all day.
     private func startBreathing() {
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
         let breath = CABasicAnimation(keyPath: "opacity")
@@ -145,7 +146,7 @@ final class PillArtController {
         breath.toValue = 0.6
         breath.duration = 2.1
         breath.autoreverses = true
-        breath.repeatCount = .infinity
+        breath.repeatCount = 14
         breath.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
         breath.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: 20, preferred: 15)
         breather.layer?.add(breath, forKey: Self.breathKey)
