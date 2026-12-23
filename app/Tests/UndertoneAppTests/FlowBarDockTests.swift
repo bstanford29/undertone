@@ -1025,7 +1025,7 @@ final class OptionShortcutTests: XCTestCase {
     }
 
     func testSettingsListsOnlyChordsTheTapHandles() {
-        let chords = DictationSettingsTab.shortcuts.map(\.1).filter { $0.hasPrefix("⌥") }
+        let chords = SettingsScreen.shortcuts.map(\.1).filter { $0.hasPrefix("⌥") }
         XCTAssertEqual(chords, HotkeyMonitor.chordRoster.map(\.chord))
         XCTAssertFalse(chords.contains("⌥⇧H"))
     }

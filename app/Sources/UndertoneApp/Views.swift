@@ -1,5 +1,4 @@
 import SwiftUI
-import AVFoundation
 import AppKit
 
 enum PreviewAppearance: String, CaseIterable, Identifiable {
@@ -229,8 +228,8 @@ struct MeetingPillPreviewStrip: View {
 
 enum PreviewScreen: String, CaseIterable, Identifiable {
     case pill = "Pill"
-    case history = "History"
-    case dictionary = "Dictionary"
+    case timeline = "Timeline"
+    case words = "Words"
     case meetings = "Meetings"
     case settings = "Settings"
     case setup = "Setup"
@@ -264,7 +263,30 @@ struct PreviewView: View {
     @StateObject private var dockChrome = FlowBarChrome()
     @State private var dockState: PreviewDockState = PreviewDockState.initial() ?? .idle
 
+    /// A capture of the app itself leaves out the preview's own controls, so
+    /// the picture shows the window the way it ships.
+    private var showsOnlyApp: Bool {
+        screen == .app && ProcessInfo.processInfo.arguments.contains("--capture")
+    }
+
     var body: some View {
+        Group {
+            if showsOnlyApp { NativeAppView() } else { workbench }
+        }
+        .preferredColorScheme(appearance.colorScheme)
+        .onAppear {
+            applyAppearance()
+            applyCLIPillOptions()
+            if let page = AppPage.initialPreview() { model.appPage = page }
+        }
+        .onChange(of: appearance) { _, _ in applyAppearance() }
+        .onChange(of: model.appPage) { _, _ in screen = .app }
+        .onChange(of: screen) { _, newScreen in
+            if newScreen != .pill { speechDemo = false }
+        }
+    }
+
+    private var workbench: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack {
                 Text("Undertone preview").font(.title2.bold())
@@ -317,9 +339,7 @@ struct PreviewView: View {
                         FlowBarPreviewStage(chrome: dockChrome, dark: appearance == .dark)
                             .environmentObject(model)
                         HStack {
-                            Button("Open History window") { model.openWindow("History Preview") { HistoryView() } }
                             Button("Open Meetings window") { model.openWindow("Meetings Preview") { MeetingView() } }
-                            Button("Open Settings window") { model.openWindow("Settings Preview") { SettingsWindowView() } }
                         }
                         .task(id: speechDemo) {
                             guard speechDemo else { return }
@@ -337,10 +357,10 @@ struct PreviewView: View {
                         }
                     }
                     .onChange(of: dockState) { _, value in applyDockState(value) }
-                case .history:
-                    HistoryView()
-                case .dictionary:
-                    DictionaryView()
+                case .timeline:
+                    TimelineScreen()
+                case .words:
+                    WordsScreen()
                 case .meetings:
                     VStack(alignment: .leading, spacing: 12) {
                         MeetingView()
@@ -348,7 +368,7 @@ struct PreviewView: View {
                         MeetingPillPreviewStrip(dark: appearance == .dark)
                     }
                 case .settings:
-                    SettingsWindowView(tab: SettingsTab.initial())
+                    SettingsScreen()
                 case .setup:
                     SetupView()
                 case .app:
@@ -359,16 +379,6 @@ struct PreviewView: View {
         }
         .padding(28)
         .frame(minWidth: 850, minHeight: 600)
-        .preferredColorScheme(appearance.colorScheme)
-        .onAppear {
-            applyAppearance()
-            applyCLIPillOptions()
-        }
-        .onChange(of: appearance) { _, _ in applyAppearance() }
-        .onChange(of: model.appPage) { _, _ in screen = .app }
-        .onChange(of: screen) { _, newScreen in
-            if newScreen != .pill { speechDemo = false }
-        }
     }
 
     private func applyAppearance() {
@@ -456,589 +466,5 @@ struct PreviewView: View {
         guard let index = arguments.firstIndex(of: "--platform"),
               arguments.indices.contains(index + 1) else { return PreviewFixtures.detectedMeeting }
         return PreviewFixtures.detectedMeeting(named: arguments[index + 1].lowercased())
-    }
-}
-
-enum HistoryDateFilter: String, CaseIterable, Identifiable {
-    case all = "All time"
-    case today = "Today"
-    case week = "Last 7 days"
-    var id: String { rawValue }
-}
-
-struct HistoryView: View {
-    @EnvironmentObject private var model: AppModel
-    @State private var rows: [HistoryRow] = []
-    @State private var selectedID: Int?
-    @State private var query = ""
-    @State private var appFilter = "All apps"
-    @State private var dateFilter: HistoryDateFilter = .all
-    @State private var errorMessage: String?
-
-    private var apps: [String] {
-        ["All apps"] + Array(Set(rows.compactMap(\.appBundleID))).sorted()
-    }
-
-    var visibleRows: [HistoryRow] {
-        rows.filter { row in
-            let matchesApp = appFilter == "All apps" || row.appBundleID == appFilter
-            let matchesQuery = query.isEmpty || [row.rawText, row.cleanText, row.editedText]
-                .compactMap { $0?.localizedCaseInsensitiveContains(query) }
-                .contains(true)
-            let matchesDate: Bool
-            if dateFilter == .all {
-                matchesDate = true
-            } else {
-                let age = Date().timeIntervalSince1970 - (row.ts ?? 0)
-                matchesDate = age >= 0 && age <= (dateFilter == .today ? 86_400 : 7 * 86_400)
-            }
-            return matchesApp && matchesQuery && matchesDate
-        }
-    }
-
-    @ViewBuilder
-    private var sidebarContent: some View {
-        VStack(spacing: 10) {
-            TextField("Search history", text: $query)
-                .textFieldStyle(.roundedBorder)
-            HStack(spacing: 8) {
-                Picker("App", selection: $appFilter) {
-                    ForEach(apps, id: \.self) { Text($0).tag($0) }
-                }
-                .labelsHidden()
-                Picker("Date", selection: $dateFilter) {
-                    ForEach(HistoryDateFilter.allCases) { Text($0.rawValue).tag($0) }
-                }
-                .labelsHidden()
-            }
-            List(visibleRows, selection: $selectedID) { row in
-                HistoryRowCell(row: row).tag(row.id)
-            }
-            .overlay {
-                if visibleRows.isEmpty {
-                    ContentUnavailableView("No dictations", systemImage: "waveform", description: Text("Try another search or filter."))
-                }
-            }
-        }
-        .padding()
-    }
-
-    @ViewBuilder
-    private var detailContent: some View {
-        if let row = visibleRows.first(where: { $0.id == selectedID }) {
-            HistoryDetail(row: row, onDelete: { await delete(row) })
-        } else {
-            ContentUnavailableView("Select a dictation", systemImage: "waveform")
-        }
-    }
-
-    var body: some View {
-        Group {
-            if model.previewMode {
-                // NavigationSplitView's sidebar draws with a vibrant
-                // material that renders solid black when the preview
-                // window is captured offscreen with cacheDisplay, so
-                // preview mode lays the two panes out with a plain HStack
-                // instead. Production keeps the real NavigationSplitView.
-                HStack(spacing: 0) {
-                    sidebarContent
-                        .frame(minWidth: 280, idealWidth: 310, maxWidth: 360)
-                    Divider()
-                    detailContent
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-            } else {
-                NavigationSplitView {
-                    sidebarContent
-                        .navigationTitle("History")
-                        .navigationSplitViewColumnWidth(min: 280, ideal: 310, max: 360)
-                } detail: {
-                    detailContent
-                }
-            }
-        }
-        .task { await load() }
-        .onChange(of: model.historyFocusRowID) { _, focus in
-            guard focus != nil else { return }
-            Task { await load() }
-        }
-        .onChange(of: query) { _, _ in Task { await load() } }
-        .onChange(of: appFilter) { _, _ in Task { await load() } }
-        .onChange(of: dateFilter) { _, _ in Task { await load() } }
-        .alert("History error", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
-            Button("OK") { errorMessage = nil }
-        } message: {
-            Text(errorMessage ?? "")
-        }
-    }
-
-    private func load() async {
-        if model.previewMode {
-            rows = PreviewFixtures.rows
-            if selectedID == nil { selectedID = rows.first?.id }
-            return
-        }
-        // Why? on a Kept raw ribbon opens History on that row, so clear any
-        // filter that could hide it.
-        if let focus = model.historyFocusRowID {
-            query = ""
-            appFilter = "All apps"
-            dateFilter = .all
-            selectedID = focus
-            model.historyFocusRowID = nil
-        }
-        var fields: [String: JSONValue] = [
-            "limit": .number(100),
-            "query": .string(query),
-        ]
-        if appFilter != "All apps" { fields["app"] = .string(appFilter) }
-        if let bounds = dateBounds {
-            fields["after"] = .number(bounds.lowerBound)
-            fields["before"] = .number(bounds.upperBound)
-        }
-        do {
-            let response = try await model.engine.request(op: "history.list", fields: fields)
-            rows = response.rows ?? []
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private var dateBounds: ClosedRange<Double>? {
-        guard dateFilter != .all else { return nil }
-        let now = Date().timeIntervalSince1970
-        let duration = dateFilter == .today ? 86_400.0 : 7 * 86_400.0
-        return (now - duration)...now
-    }
-
-    private func delete(_ row: HistoryRow) async {
-        if model.previewMode {
-            rows.removeAll { $0.id == row.id }
-            selectedID = nil
-            return
-        }
-        do {
-            _ = try await model.engine.request(op: "history.delete", fields: ["row_id": .number(Double(row.id))])
-            rows.removeAll { $0.id == row.id }
-            selectedID = nil
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-}
-
-struct HistoryRowCell: View {
-    let row: HistoryRow
-    var body: some View {
-        HStack(spacing: 10) {
-            Text(String((row.appBundleID ?? "?").prefix(1)).uppercased())
-                .font(.caption.bold())
-                .frame(width: 26, height: 26)
-                .background(.secondary.opacity(0.15), in: RoundedRectangle(cornerRadius: 7))
-            VStack(alignment: .leading, spacing: 4) {
-                Text(row.preferredText ?? "(empty)").lineLimit(2)
-                Text("\(Int(row.audioSeconds ?? 0)) s audio · done in \(TimeText.duration(milliseconds: row.totalMS ?? 0)) · \(row.appBundleID ?? "Unknown")\(row.guardFired == true && (row.model == nil || row.model?.isEmpty == true) ? " · raw kept" : "")")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            Text(relativeDate(row.ts)).font(.caption).foregroundStyle(.secondary)
-        }
-        .padding(.vertical, 3)
-    }
-
-    private func relativeDate(_ timestamp: Double?) -> String {
-        guard let timestamp else { return "" }
-        return RelativeDateTimeFormatter().localizedString(for: Date(timeIntervalSince1970: timestamp), relativeTo: Date())
-    }
-}
-
-struct HistoryDetail: View {
-    @EnvironmentObject private var model: AppModel
-    let row: HistoryRow
-    let onDelete: () async -> Void
-    @State private var tab = 1
-    @State private var player: AVAudioPlayer?
-    @State private var dictionaryTerm = ""
-    @State private var errorMessage: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Picker("View", selection: $tab) {
-                Text("Raw").tag(0)
-                Text("Cleaned").tag(1)
-                Text("Diff").tag(2)
-            }
-            .pickerStyle(.segmented)
-            ScrollView {
-                if tab == 2 {
-                    WordDiffView(raw: row.rawText ?? "", cleaned: row.preferredText ?? "")
-                } else {
-                    Text(tab == 0 ? row.rawText ?? "" : row.preferredText ?? "")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
-                        .font(.body)
-                }
-            }
-            if let path = row.audioPath {
-                HStack {
-                    Button {
-                        do {
-                            player = try AVAudioPlayer(contentsOf: URL(fileURLWithPath: path))
-                            player?.play()
-                        } catch {
-                            errorMessage = error.localizedDescription
-                        }
-                    } label: {
-                        Label("Play audio", systemImage: "play.fill")
-                    }
-                    Text("\(Int(row.audioSeconds ?? 0)) s").foregroundStyle(.secondary)
-                }
-            }
-            Text("Speech to text \(TimeText.duration(milliseconds: row.sttMS ?? 0)) · Cleanup \(TimeText.duration(milliseconds: row.llmMS ?? 0)) · Typing \(TimeText.duration(milliseconds: row.insertMS ?? 0)) · \(row.model ?? "unknown") · \(row.insertMode ?? "unknown")")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) { actionControls }
-                VStack(alignment: .leading, spacing: 8) { actionControls }
-            }
-            if let errorMessage {
-                Text(errorMessage).font(.caption).foregroundStyle(.red)
-            }
-        }
-        .padding()
-        .frame(minWidth: 500, alignment: .topLeading)
-    }
-
-    @ViewBuilder
-    private var actionControls: some View {
-        Button("Insert again") {
-            if model.previewMode { errorMessage = "Preview mode does not insert text." }
-            else { model.insert(row: row, raw: false) }
-        }.buttonStyle(.borderedProminent)
-        Button("Copy cleaned") { copy(row.preferredText ?? "") }
-        Button("Copy raw") { copy(row.rawText ?? "") }
-        TextField("Add term", text: $dictionaryTerm)
-            .frame(minWidth: 120, idealWidth: 150)
-        Button("Add") { addTerm() }.disabled(dictionaryTerm.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        Button("Delete row (audio retained)", role: .destructive) { Task { await onDelete() } }
-    }
-
-    private func copy(_ text: String) {
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-    }
-
-    private func addTerm() {
-        let term = dictionaryTerm.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !term.isEmpty else { return }
-        guard !model.previewMode else {
-            errorMessage = "Preview mode does not write dictionary changes."
-            return
-        }
-        Task {
-            do {
-                _ = try await model.engine.request(op: "dictionary.add", fields: ["term": .string(term)])
-                dictionaryTerm = ""
-            } catch {
-                errorMessage = error.localizedDescription
-            }
-        }
-    }
-}
-
-struct WordDiffView: View {
-    let raw: String
-    let cleaned: String
-
-    private var rawWords: [String] { raw.split(whereSeparator: \.isWhitespace).map(String.init) }
-    private var cleanedWords: [String] { cleaned.split(whereSeparator: \.isWhitespace).map(String.init) }
-
-    var body: some View {
-        let difference: CollectionDifference<String> = cleanedWords.difference(from: rawWords)
-        let removed = Set(difference.compactMap { change -> String? in
-            if case let .remove(_, element, _) = change { return element }
-            return nil
-        })
-        let inserted = Set(difference.compactMap { change -> String? in
-            if case let .insert(_, element, _) = change { return element }
-            return nil
-        })
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Removed words").font(.caption.bold()).foregroundStyle(.secondary)
-            Text(attributed(rawWords, marked: removed, color: .red, strike: true))
-            Text("Retained and added words").font(.caption.bold()).foregroundStyle(.secondary)
-            Text(attributed(cleanedWords, marked: inserted, color: .green, strike: false))
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .textSelection(.enabled)
-    }
-
-    private func attributed(_ words: [String], marked: Set<String>, color: Color, strike: Bool) -> AttributedString {
-        var result = AttributedString()
-        for (index, word) in words.enumerated() {
-            var part = AttributedString(word + (index == words.count - 1 ? "" : " "))
-            if marked.contains(word) {
-                part.foregroundColor = color
-                if strike { part.strikethroughStyle = .single }
-            }
-            result.append(part)
-        }
-        return result
-    }
-}
-
-struct LearnedFix: Equatable, Identifiable, Sendable {
-    let heard: String
-    let term: String
-    let fitsSentenceOnly: Bool
-
-    /// The two maps can hold the same heard text, so the map is part of the identity.
-    var id: String { "\(fitsSentenceOnly ? "context" : "direct") \(heard)" }
-}
-
-struct DictionaryView: View {
-    @EnvironmentObject private var model: AppModel
-    @State private var terms: [String] = []
-    @State private var replacements: [String: String] = [:]
-    @State private var corrections: [String: String] = [:]
-    @State private var contextCorrections: [String: String] = [:]
-    @State private var newTerm = ""
-    @State private var replacementPhrase = ""
-    @State private var replacementText = ""
-    @State private var errorMessage: String?
-
-    nonisolated static func learnedFixes(
-        corrections: [String: String],
-        contextCorrections: [String: String]
-    ) -> [LearnedFix] {
-        let direct = corrections.map { LearnedFix(heard: $0.key, term: $0.value, fitsSentenceOnly: false) }
-        let contextual = contextCorrections.map { LearnedFix(heard: $0.key, term: $0.value, fitsSentenceOnly: true) }
-        return (direct + contextual).sorted {
-            let order = $0.heard.localizedCaseInsensitiveCompare($1.heard)
-            if order != .orderedSame { return order == .orderedAscending }
-            if $0.heard != $1.heard { return $0.heard < $1.heard }
-            if $0.term != $1.term { return $0.term < $1.term }
-            return !$0.fitsSentenceOnly && $1.fitsSentenceOnly
-        }
-    }
-
-    private var fixes: [LearnedFix] {
-        Self.learnedFixes(corrections: corrections, contextCorrections: contextCorrections)
-    }
-
-    /// `--dictionary-section learned` opens a preview capture scrolled down to
-    /// the learned fixes, which sit below the first screenful.
-    nonisolated static func previewOpensAtLearnedFixes(
-        arguments: [String] = ProcessInfo.processInfo.arguments
-    ) -> Bool {
-        guard let index = arguments.firstIndex(of: "--dictionary-section"),
-              arguments.indices.contains(index + 1) else { return false }
-        return arguments[index + 1].lowercased() == "learned"
-    }
-
-    var body: some View {
-        if model.previewMode, Self.previewOpensAtLearnedFixes() {
-            // Only a flagged preview capture scrolls. The live screen is the form alone.
-            ScrollViewReader { proxy in
-                form
-                    .task {
-                        // The rows arrive with the first load; scroll once they exist.
-                        try? await Task.sleep(for: .milliseconds(400))
-                        if let lastReplacement = replacements.keys.sorted().last {
-                            proxy.scrollTo(lastReplacement, anchor: .top)
-                        }
-                    }
-            }
-        } else {
-            form
-        }
-    }
-
-    private var form: some View {
-        let learned = fixes
-        return Form {
-            Section("Terms · \(terms.count)") {
-                ForEach(terms, id: \.self) { term in
-                    HStack {
-                        Text(term)
-                        Spacer()
-                        if !model.previewMode {
-                            Button(role: .destructive) { removeTerm(term) } label: {
-                                Image(systemName: "trash")
-                            }
-                            .buttonStyle(.borderless)
-                        }
-                    }
-                }
-                HStack {
-                    TextField("Add term", text: $newTerm)
-                    Button("Add") { addTerm() }
-                        .disabled(newTerm.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-            Section("Replacements · \(replacements.count)") {
-                ForEach(replacements.keys.sorted(), id: \.self) { phrase in
-                    HStack {
-                        Text(phrase)
-                        Image(systemName: "arrow.right").foregroundStyle(.secondary)
-                        Text(replacements[phrase] ?? "").foregroundStyle(.secondary)
-                    }
-                }
-                HStack {
-                    TextField("Spoken phrase", text: $replacementPhrase)
-                    TextField("Stored text", text: $replacementText)
-                    Button("Save") { saveReplacement() }
-                        .disabled(replacementPhrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-            Section("Learned fixes · \(learned.count)") {
-                if learned.isEmpty {
-                    Text("No learned fixes yet").foregroundStyle(.secondary)
-                }
-                ForEach(learned) { fix in
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack {
-                            Text(fix.heard)
-                            Image(systemName: "arrow.right").foregroundStyle(.secondary)
-                            Text(fix.term).foregroundStyle(.secondary)
-                            Spacer()
-                            if !model.previewMode {
-                                Button(role: .destructive) { removeCorrection(fix) } label: {
-                                    Image(systemName: "trash")
-                                }
-                                .buttonStyle(.borderless)
-                            }
-                        }
-                        if fix.fitsSentenceOnly {
-                            Text("Changed only where the sentence means the name")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            }
-            Section("Learned inbox · \(model.learnedSuggestions.count)") {
-                if model.learnedSuggestions.isEmpty {
-                    Text("No pending suggestions").foregroundStyle(.secondary)
-                }
-                ForEach(model.learnedSuggestions) { suggestion in
-                    VStack(alignment: .leading, spacing: 7) {
-                        Text("You changed \"\(suggestion.produced)\" to \"\(suggestion.replacement)\"")
-                        HStack {
-                            Button("Add") { model.decideSuggestion(suggestion, action: "learned.add") }
-                                .buttonStyle(.borderedProminent)
-                            Button("Ignore") { model.decideSuggestion(suggestion, action: "learned.ignore") }
-                            Button("Never ask") { model.decideSuggestion(suggestion, action: "learned.never_ask") }
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
-            }
-            Text("Terms feed local Whisper and cleanup vocabulary. Replacements run after cleanup as plain text substitution. Learned fixes come from your own corrections: Undertone swaps the heard word for the right one.")
-                .foregroundStyle(.secondary)
-            if let errorMessage {
-                Text(errorMessage).foregroundStyle(.red)
-            }
-        }
-        .formStyle(.grouped)
-        .padding()
-        .task {
-            await load()
-            await model.refreshLearnedSuggestions()
-        }
-        // Reload when a learn, an Undo or an inbox Add changed the dictionary
-        // while this screen is open.
-        .onChange(of: model.dictionaryRevision) { _, _ in
-            Task { await load() }
-        }
-    }
-
-    private func load() async {
-        if model.previewMode {
-            terms = PreviewFixtures.terms
-            replacements = PreviewFixtures.replacements
-            corrections = PreviewFixtures.corrections
-            contextCorrections = PreviewFixtures.contextCorrections
-            return
-        }
-        do {
-            let response = try await model.engine.request(op: "dictionary.list")
-            terms = response.terms ?? []
-            replacements = response.replacements ?? [:]
-            corrections = response.corrections ?? [:]
-            contextCorrections = response.contextCorrections ?? [:]
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func addTerm() {
-        let term = newTerm.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !term.isEmpty, !model.previewMode else {
-            if model.previewMode { errorMessage = "Preview mode does not write dictionary changes." }
-            return
-        }
-        Task {
-            do {
-                let response = try await model.engine.request(op: "dictionary.add", fields: ["term": .string(term)])
-                terms = response.terms ?? terms
-                newTerm = ""
-            } catch {
-                errorMessage = error.localizedDescription
-            }
-        }
-    }
-
-    private func removeTerm(_ term: String) {
-        Task {
-            do {
-                let response = try await model.engine.request(op: "dictionary.remove", fields: ["term": .string(term)])
-                terms = response.terms ?? terms.filter { $0 != term }
-                corrections = response.corrections ?? corrections
-                contextCorrections = response.contextCorrections ?? contextCorrections
-            } catch {
-                errorMessage = error.localizedDescription
-            }
-        }
-    }
-
-    private func removeCorrection(_ fix: LearnedFix) {
-        Task {
-            do {
-                let response = try await model.engine.request(op: "dictionary.remove_correction", fields: [
-                    "heard": .string(fix.heard),
-                    "term": .string(fix.term),
-                ])
-                // The engine may finish an interrupted Add first, which can add a term.
-                terms = response.terms ?? terms
-                corrections = response.corrections ?? corrections
-                contextCorrections = response.contextCorrections ?? contextCorrections
-            } catch {
-                errorMessage = error.localizedDescription
-            }
-        }
-    }
-
-    private func saveReplacement() {
-        let phrase = replacementPhrase.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !phrase.isEmpty, !model.previewMode else {
-            if model.previewMode { errorMessage = "Preview mode does not write dictionary changes." }
-            return
-        }
-        Task {
-            do {
-                let response = try await model.engine.request(op: "dictionary.replace", fields: [
-                    "phrase": .string(phrase),
-                    "replacement": .string(replacementText),
-                ])
-                replacements = response.replacements ?? replacements
-                replacementPhrase = ""
-                replacementText = ""
-            } catch {
-                errorMessage = error.localizedDescription
-            }
-        }
     }
 }
