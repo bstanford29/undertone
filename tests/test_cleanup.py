@@ -528,6 +528,8 @@ class TidySpeechTests(unittest.TestCase):
         kept = (
             ("so um send the report on Tuesday no wait Wednesday", "Send the report on Wednesday."),
             ("put it in the shared drive. Scratch that. Put it in the team folder in Notion", "Put it in the team folder in Notion."),
+            ("send it Tuesday no wait Wednesday", "Send it Wednesday."),
+            ("the call is at two no wait the call is at three", "The call is at three."),
         )
         blocked = (
             # Content went missing with the correction: under 40% of what was heard.
@@ -535,6 +537,11 @@ class TidySpeechTests(unittest.TestCase):
             ("email Sam the forecast and the budget and ask about the invoices no wait ask about the receipts", "Ask about the receipts."),
             # The correction stayed, other words went.
             ("call Priya and Sam about it no wait Wednesday works for all of us", "No wait, Wednesday works for us."),
+            # What the speaker changed it to is missing too.
+            ("book the big room for Monday no wait Tuesday at two", "Book the big room."),
+            ("send it to Priya no wait Sam", "Send it to."),
+            # Nothing was said after the correction.
+            ("tell Sam the budget is late oh never mind", "Tell Sam the."),
             # No correction was spoken.
             ("send the report to the whole team on Tuesday morning please", "Send the report Tuesday."),
         )

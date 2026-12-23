@@ -507,7 +507,8 @@ def _taken_back_words(heard: str, output: str) -> int:
 
     Counts only a removed run that holds a spoken correction ("no wait",
     "scratch that"): the phrase itself and at most ``MAX_TAKEN_BACK_WORDS``
-    words around it. Anything else that went missing is not excused.
+    words before it. What the speaker said after the phrase is what they meant,
+    so a run that also drops some of that is not excused at all.
     """
     heard_words, output_words = _correction_words(heard), _correction_words(output)
     matcher = difflib.SequenceMatcher(None, heard_words, output_words, autojunk=False)
@@ -515,10 +516,22 @@ def _taken_back_words(heard: str, output: str) -> int:
     for tag, start, end, _, _ in matcher.get_opcodes():
         if tag not in ("delete", "replace"):
             continue
-        phrase = _SHORT_CORRECTION_RE.search(" ".join(heard_words[start:end]))
-        if phrase is not None:
-            size = len(phrase.group().split())
-            total += size + min(end - start - size, MAX_TAKEN_BACK_WORDS)
+        phrases = list(_SHORT_CORRECTION_RE.finditer(" ".join(heard_words[start:end])))
+        if not phrases:
+            continue
+        size = len(phrases[-1].group().split())
+        before = len(phrases[-1].string[: phrases[-1].start()].split())
+        after = end - start - before - size
+        if after:
+            # "The call is at two, no wait, the call is at three": the diff may
+            # keep the first "the call is at" and drop the second one.
+            if after > start or heard_words[start - after : start] != heard_words[end - after : end]:
+                continue
+            before += after
+        elif end == len(heard_words):
+            # Nothing follows, so there is no corrected version to keep.
+            continue
+        total += size + min(before, MAX_TAKEN_BACK_WORDS)
     return total
 
 
