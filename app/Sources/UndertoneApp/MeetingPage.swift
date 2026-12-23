@@ -91,9 +91,12 @@ struct MeetingNotesLayout: Equatable, Sendable {
 struct MeetingTurn: Equatable, Identifiable, Sendable {
     let speaker: MeetingSpeaker
     var chunks: [MeetingChunkRecord]
+    /// Which of the others, once voices were told apart.
+    var voice: Int? { chunks[0].voice }
 
     /// The first chunk names the turn, so its place holds while words arrive.
-    var id: Int { chunks[0].seq }
+    /// Two voices can share a chunk, so later pieces count far above any chunk.
+    var id: Int { chunks[0].seq + chunks[0].piece * 100_000 }
     var start: Double { chunks[0].offsetS }
     var end: Double { chunks[chunks.count - 1].offsetS + chunks[chunks.count - 1].durationS }
     var isWaiting: Bool { chunks[0].status == "pending" }
@@ -106,6 +109,23 @@ struct MeetingTurn: Equatable, Identifiable, Sendable {
     static let longestGap = 2.0
     static let longestTurn = 60.0
 
+    /// The name a voice was given, else "Voice 2", else Me or Others.
+    static func name(_ speaker: MeetingSpeaker, voice: Int?, names: [String: String]?) -> String {
+        guard speaker == .others else { return "Me" }
+        guard let voice else { return "Others" }
+        return names?[String(voice)] ?? "Voice \(voice)"
+    }
+
+    /// Everyone heard in one whole chunk, in order: "Priya and Voice 2".
+    static func people(_ chunk: MeetingChunkRecord, names: [String: String]?) -> String {
+        var found: [String] = []
+        for piece in chunk.pieces {
+            let name = name(chunk.speaker, voice: piece.voice, names: names)
+            if !found.contains(name) { found.append(name) }
+        }
+        return found.formatted(.list(type: .and).locale(Locale(identifier: "en_US")))
+    }
+
     static func words(_ chunk: MeetingChunkRecord, exact: Bool) -> String {
         let text = exact ? chunk.text : (chunk.cleanText ?? chunk.text)
         return (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -114,14 +134,14 @@ struct MeetingTurn: Equatable, Identifiable, Sendable {
     /// Joins neighbouring chunks from one speaker and leaves out silence.
     /// Audio that is still waiting, or that failed, keeps a row of its own.
     static func build(_ chunks: [MeetingChunkRecord], exact: Bool) -> [MeetingTurn] {
-        let sorted = chunks.sorted { $0.offsetS == $1.offsetS ? $0.seq < $1.seq : $0.offsetS < $1.offsetS }
+        let sorted = chunks.flatMap(\.pieces).sorted { $0.offsetS == $1.offsetS ? $0.seq < $1.seq : $0.offsetS < $1.offsetS }
         var turns: [MeetingTurn] = []
         for chunk in sorted {
             let unsettled = chunk.status == "pending" || chunk.status == "error"
             if !unsettled, words(chunk, exact: exact).isEmpty { continue }
             if unsettled, chunk.status == "pending", chunk.voiceActivity == false { continue }
             if let last = turns.last, !unsettled, !last.isWaiting, !last.hasFailed,
-               last.speaker == chunk.speaker,
+               last.speaker == chunk.speaker, last.voice == chunk.voice,
                chunk.offsetS - last.end <= longestGap,
                chunk.offsetS + chunk.durationS - last.start <= longestTurn {
                 turns[turns.count - 1].chunks.append(chunk)
@@ -202,7 +222,8 @@ enum MeetingTranscriptFile {
 final class MeetingPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published private(set) var playingID: String?
     @Published private(set) var problem: String?
-    private var queue: [URL] = []
+    /// Files, each with where to start. A piece plays on to the end of its chunk.
+    private var queue: [(url: URL, start: Double)] = []
     private var player: AVAudioPlayer?
 
     func toggle(id: String, chunks: [MeetingChunkRecord]) {
@@ -212,7 +233,7 @@ final class MeetingPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
         queue = chunks.compactMap { chunk in
             guard let path = chunk.retainedPath else { return nil }
             let url = URL(fileURLWithPath: NSString(string: path).expandingTildeInPath)
-            return FileManager.default.fileExists(atPath: url.path) ? url : nil
+            return FileManager.default.fileExists(atPath: url.path) ? (url, chunk.startInFile) : nil
         }
         guard !queue.isEmpty else {
             problem = "The recording for this part is not on this Mac."
@@ -234,7 +255,9 @@ final class MeetingPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     private func playNext() {
         guard !queue.isEmpty else { stop(); return }
         do {
-            let next = try AVAudioPlayer(contentsOf: queue.removeFirst())
+            let item = queue.removeFirst()
+            let next = try AVAudioPlayer(contentsOf: item.url)
+            next.currentTime = item.start
             next.delegate = self
             player = next
             guard next.play() else { throw CocoaError(.fileReadUnknown) }
