@@ -203,23 +203,29 @@ struct MeetingView: View {
                 }
                 .padding(.top, 32)
             }
-            ForEach(Self.days(meetings.filteredSessions), id: \.title) { day in
+            ForEach(Self.days(meetings.filteredSessions)) { day in
                 heading(day.title).padding(.top, 28)
                 ForEach(day.sessions) { sessionRow($0) }
             }
         }
     }
 
+    struct Day: Identifiable {
+        let title: String
+        var sessions: [MeetingSession]
+        var id: String { title }
+    }
+
     /// Meetings under the day they happened, in the order they came.
     static func days(_ sessions: [MeetingSession], now: Date = Date(),
-                     calendar: Calendar = .current) -> [(title: String, sessions: [MeetingSession])] {
-        var days: [(title: String, sessions: [MeetingSession])] = []
+                     calendar: Calendar = .current) -> [Day] {
+        var days: [Day] = []
         for session in sessions {
             let title = session.status == "recording" ? "Now" : dayTitle(session.startedAt, now: now, calendar: calendar)
             if let index = days.firstIndex(where: { $0.title == title }) {
                 days[index].sessions.append(session)
             } else {
-                days.append((title, [session]))
+                days.append(Day(title: title, sessions: [session]))
             }
         }
         return days
@@ -325,10 +331,8 @@ struct MeetingView: View {
                 Text(liveLabel(session, now: context.date))
                     .font(.system(size: 14, weight: .semibold).monospacedDigit())
                 if !meetings.isPaused {
-                    VStack(alignment: .leading, spacing: 4) {
-                        AudioLevelMeter(label: "Me", level: meetings.microphoneLevel, tint: Theme.accent)
-                        AudioLevelMeter(label: "Others", level: meetings.systemAudioLevel, tint: Theme.others)
-                    }
+                    LevelBars(level: meetings.microphoneLevel, color: Theme.accent)
+                    LevelBars(level: meetings.systemAudioLevel, color: Theme.others)
                 }
             }
         }
@@ -906,37 +910,5 @@ struct MeetingView: View {
         let minutes = Int((endedAt - session.startedAt) / 60)
         if minutes < 1 { return "Under a minute" }
         return minutes < 60 ? "\(minutes) min" : "\(minutes / 60) h \(minutes % 60) min"
-    }
-}
-
-struct AudioLevelMeter: View {
-    let label: String
-    let level: Double
-    let tint: Color
-    var darkAppearance = false
-
-    var body: some View {
-        HStack(spacing: 4) {
-            Text(label)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(darkAppearance ? .white.opacity(0.72) : .secondary)
-                .frame(width: 42, alignment: .leading)
-            GeometryReader { proxy in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(darkAppearance ? .white.opacity(0.16) : Color.primary.opacity(0.12))
-                    Capsule()
-                        .fill(tint)
-                        .frame(width: proxy.size.width * visualLevel)
-                }
-            }
-            .frame(width: 74, height: 5)
-        }
-        .animation(.easeOut(duration: 0.12), value: level)
-    }
-
-    private var visualLevel: Double {
-        guard level.isFinite, level > 0.001 else { return 0 }
-        let decibels = 20 * log10(min(1, level))
-        return min(1, max(0, (decibels + 50) / 50))
     }
 }
