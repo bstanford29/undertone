@@ -23,6 +23,7 @@ import threading
 import time
 from collections import Counter, defaultdict
 from collections.abc import Callable
+from contextlib import closing
 from typing import Any
 
 from . import cleanup, config as settings, dictionary, history, learning
@@ -184,16 +185,25 @@ def plausible(heard: str, meant: str, raw: str) -> bool:
 # ----- asking the larger model -------------------------------------------------
 
 
-def _ask(prompt: str, payload: str, config: dict[str, Any]) -> dict[str, Any]:
-    """The model's JSON answer, or {} when it cannot be read."""
+def _ask(prompt: str, payload: str, config: dict[str, Any], check: Callable[[], None]) -> dict[str, Any]:
+    """The model's JSON answer, or {} when it cannot be read.
+
+    ``check`` runs on every piece of the answer. When it raises, the stream
+    closes and Ollama stops, so the user's own request does not wait.
+    """
     model = config["review_model"] or config["cleanup_high_model"]
     # A model the app also uses keeps the user's own setting: a shorter one here
     # would unload it, and the next dictation or summary would wait for it.
     shared = model in (config["cleanup_model"], config["cleanup_high_model"])
-    answer = cleanup._call_ollama(
+    check()
+    answer = ""
+    with closing(cleanup._stream_ollama(
         prompt, payload, model, config["ollama_url"], config["ollama_keep_alive"] if shared else "5m",
         num_ctx=config["ollama_num_ctx"],
-    )
+    )) as stream:
+        for piece in stream:
+            check()
+            answer += piece
     found = re.search(r"\{.*\}", answer, re.DOTALL)
     try:
         data = json.loads(found.group()) if found else {}
@@ -202,8 +212,10 @@ def _ask(prompt: str, payload: str, config: dict[str, Any]) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def find_misheard(raw: str, names: list[str], config: dict[str, Any]) -> list[tuple[str, str]]:
-    data = _ask(FIND_PROMPT.format(names=", ".join(names) or "none yet"), raw, config).get("misheard")
+def find_misheard(
+    raw: str, names: list[str], config: dict[str, Any], check: Callable[[], None] = lambda: None,
+) -> list[tuple[str, str]]:
+    data = _ask(FIND_PROMPT.format(names=", ".join(names) or "none yet"), raw, config, check).get("misheard")
     pairs = []
     for item in data if isinstance(data, list) else []:
         heard, meant = (item.get("heard"), item.get("meant")) if isinstance(item, dict) else (None, None)
@@ -212,9 +224,11 @@ def find_misheard(raw: str, names: list[str], config: dict[str, Any]) -> list[tu
     return pairs
 
 
-def confirmed(heard: str, meant: str, texts: list[str], config: dict[str, Any]) -> bool:
+def confirmed(
+    heard: str, meant: str, texts: list[str], config: dict[str, Any], check: Callable[[], None] = lambda: None,
+) -> bool:
     payload = json.dumps({"written": heard, "proposed": meant, "sentences": texts}, ensure_ascii=False)
-    return _ask(CONFIRM_PROMPT, payload, config).get("misheard") is True
+    return _ask(CONFIRM_PROMPT, payload, config, check).get("misheard") is True
 
 
 # ----- one review --------------------------------------------------------------
@@ -237,8 +251,7 @@ def run(check: Callable[[], None] = lambda: None) -> dict[str, Any]:
     where: dict[tuple[str, str], list[Row]] = defaultdict(list)
     spelling: dict[tuple[str, str], tuple[str, str]] = {}
     for row in study:
-        check()
-        for heard, meant in find_misheard(row[1], names, config):
+        for heard, meant in find_misheard(row[1], names, config, check):
             key = (heard.casefold(), meant.casefold())
             if key[0] not in fixed:
                 where[key].append(row)
@@ -255,8 +268,7 @@ def run(check: Callable[[], None] = lambda: None) -> dict[str, Any]:
         # Once is chance, unless the right word is a name this speaker uses.
         if len(rows) + len(again) < 2 and key[1] not in trusted:
             continue
-        check()
-        if confirmed(heard, meant, [row[1] for row in (rows + again)[:3]], config):
+        if confirmed(heard, meant, [row[1] for row in (rows + again)[:3]], config, check):
             row_id, _raw, app = rows[0]
             found += learning.propose(heard, meant, row_id, app, reason="review") is not None
     return {
@@ -297,7 +309,11 @@ def due(now: float | None = None) -> bool:
     # An interrupted or failed try waits an hour, not a day.
     if now - last[0] < REVIEW_EVERY_SECONDS or now - tried < 3600:
         return False
-    return len(_unread(_rows())[0]) >= MIN_NEW_ROWS
+    unread, (_first, last) = _unread(_rows())
+    new = sum(row[0] > last for row in unread)
+    # A few new dictations can wait. Older ones left over from a full night cannot
+    # grow into a batch, so any number of them is enough.
+    return new >= MIN_NEW_ROWS or len(unread) > new
 
 
 class Reviewer:
@@ -334,8 +350,17 @@ class Reviewer:
         try:
             self._yield.clear()
 
+            asked_system = float("-inf")
+
             def check() -> None:
-                if not self._may_continue(asked):
+                # Called for every piece of an answer. Asking macOS about power
+                # and idle time starts a process, so that happens once a second.
+                nonlocal asked_system
+                now = time.monotonic()
+                slow = now - asked_system >= 1
+                if slow:
+                    asked_system = now
+                if not self._may_continue(asked or not slow):
                     raise Interrupted
 
             with _connect() as db:

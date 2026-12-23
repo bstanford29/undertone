@@ -33,12 +33,14 @@ class ReviewTests(unittest.TestCase):
     def fake_model(self, system, raw, model, url, keep_alive, context=None, num_ctx=None):
         self.calls.append((system, raw, model, keep_alive))
         if system == review.CONFIRM_PROMPT:
-            return json.dumps({"misheard": self.agrees})
+            yield json.dumps({"misheard": self.agrees})
+            return
         found = [{"heard": heard, "meant": meant} for heard, meant in self.says.items() if heard in raw]
-        return "Here it is: " + json.dumps({"misheard": found})
+        yield "Here it is: "
+        yield json.dumps({"misheard": found})
 
     def run_review(self):
-        with patch.object(cleanup, "_call_ollama", side_effect=self.fake_model):
+        with patch.object(cleanup, "_stream_ollama", side_effect=self.fake_model):
             return review.run()
 
     def suggested(self):
@@ -106,7 +108,7 @@ class ReviewTests(unittest.TestCase):
 
     def test_an_unreadable_answer_is_not_a_finding(self):
         for answer in ("no idea", "{broken}", "[1]", '{"misheard": "Valora"}', '{"misheard": [1, {"heard": 2}]}'):
-            with self.subTest(answer=answer), patch.object(cleanup, "_call_ollama", return_value=answer):
+            with self.subTest(answer=answer), patch.object(cleanup, "_stream_ollama", side_effect=lambda *a, **k: (piece for piece in answer)):
                 self.assertEqual(review.find_misheard("Ask Valora", [], config.load_config()), [])
 
     def test_a_model_the_app_uses_stays_loaded_as_configured(self):
@@ -125,7 +127,7 @@ class ReviewTests(unittest.TestCase):
     def test_the_next_review_reads_only_new_dictations(self):
         self.fill()
         reviewer = review.Reviewer(lambda: False)
-        with patch.object(cleanup, "_call_ollama", side_effect=self.fake_model):
+        with patch.object(cleanup, "_stream_ollama", side_effect=self.fake_model):
             reviewer.run_once(asked=True)
             self.add("One more note for the Valora team")
             reviewer.run_once(asked=True)
@@ -134,7 +136,7 @@ class ReviewTests(unittest.TestCase):
     def test_a_long_gap_is_read_without_skipping_any(self):
         self.fill()
         reviewer = review.Reviewer(lambda: False)
-        with patch.object(cleanup, "_call_ollama", side_effect=self.fake_model), patch.object(review, "STUDY_ROWS", 10):
+        with patch.object(cleanup, "_stream_ollama", side_effect=self.fake_model), patch.object(review, "STUDY_ROWS", 10):
             reviewer.run_once(asked=True)
             self.fill(30)
             for _ in range(5):
@@ -142,11 +144,35 @@ class ReviewTests(unittest.TestCase):
         read = {raw for system, raw, _, _ in self.calls if system != review.CONFIRM_PROMPT}
         self.assertEqual(len(read), 60)
 
+    def test_a_small_backlog_is_still_due(self):
+        self.fill()
+        with patch.object(cleanup, "_stream_ollama", side_effect=self.fake_model), patch.object(review, "STUDY_ROWS", 25):
+            review.Reviewer(lambda: False).run_once(asked=True)
+        self.assertTrue(review.due(time.time() + 86400 * 2))
+
+    def test_an_answer_in_progress_stops_when_the_user_is_back(self):
+        self.fill()
+        reviewer = review.Reviewer(lambda: False)
+        closed = []
+
+        def slow_answer(*_args, **_kwargs):
+            try:
+                yield "{"
+                reviewer.step_aside()
+                yield "never read"
+                self.fail("the answer went on")
+            finally:
+                closed.append(True)
+
+        with patch.object(cleanup, "_stream_ollama", side_effect=slow_answer):
+            self.assertEqual(reviewer.run_once(asked=True), "interrupted")
+        self.assertEqual(closed, [True])
+
     def test_older_dictations_are_read_on_later_nights(self):
         self.fill()
         reviewer = review.Reviewer(lambda: False)
         studied = []
-        with patch.object(cleanup, "_call_ollama", side_effect=self.fake_model), patch.object(review, "STUDY_ROWS", 20):
+        with patch.object(cleanup, "_stream_ollama", side_effect=self.fake_model), patch.object(review, "STUDY_ROWS", 20):
             for number in range(4):
                 reviewer.run_once(asked=True)
                 studied.append(review.learned()["last_review"]["studied"])
@@ -176,7 +202,7 @@ class ReviewTests(unittest.TestCase):
         ):
             reviewer = review.Reviewer(lambda: busy, power=lambda: power, idle=lambda: idle)
             with self.subTest(busy=busy, power=power, idle=idle), \
-                    patch.object(cleanup, "_call_ollama", side_effect=self.fake_model):
+                    patch.object(cleanup, "_stream_ollama", side_effect=self.fake_model):
                 self.assertEqual(reviewer.run_once(asked=asked), expected)
         self.assertFalse(reviewer.running)
 
