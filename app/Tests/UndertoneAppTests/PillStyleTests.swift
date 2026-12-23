@@ -104,6 +104,15 @@ final class PillStyleTests: XCTestCase {
     // MARK: Window
 
     @MainActor
+    func testTheLightLeavesMostOfASideEdgeAlone() {
+        let nub = PillPlacement.frame(size: FlowBarDock.panelSize(for: .nub, edge: .right), edge: .right,
+                                      offset: 0.5, inset: 0, in: screen)
+        let place = PillArtController.layout(nub: nub, edge: .right, scale: 1, in: screen)
+        XCTAssertGreaterThan(place.frame.height, PillArt.maxReach, "Room to fade out inside the window")
+        XCTAssertLessThan(PillArt.maxReach, screen.height / 2)
+    }
+
+    @MainActor
     func testTheDrawingHugsItsEdgeAndCentersOnThePill() {
         for edge in PillEdge.allCases {
             for offset in [0.0, 0.5, 1.0] {

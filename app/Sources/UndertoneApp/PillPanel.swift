@@ -408,6 +408,7 @@ final class PillPanelController {
         model.$pendingLearningActionID.sink { _ in resize() }.store(in: &subscriptions)
         model.meetings.$lastAutoStop.sink { _ in resize() }.store(in: &subscriptions)
         model.meetings.$state.sink { _ in resize() }.store(in: &subscriptions)
+        model.meetings.$pausedAt.sink { _ in resize() }.store(in: &subscriptions)
         hoverMode = Self.hoverMode(for: model.pillState)
         update()
     }
