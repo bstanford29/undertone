@@ -161,6 +161,7 @@ MIN_LENGTH_RATIO = 0.6
 # With a spoken correction, see _model_kept_enough.
 MIN_CORRECTED_RATIO = 0.4
 MAX_TAKEN_BACK_WORDS = 8
+MAX_MAYBE_TAKEN_BACK_WORDS = 4
 # A transcript over this many words is cleaned in pieces of about
 # PIECE_WORDS whole sentences. In one call over a long note the model nearly
 # copies the text (most fillers and repeats survive), the call comes close to
@@ -381,10 +382,12 @@ _SHORT_CORRECTION_RE = re.compile(
         re.escape(phrase) for phrase in CORRECTION_PHRASES + ("sorry", "or rather", "wait", "oops")
     ) + r")\b"
 )
-# Phrases that can only take words back. The 60% guard excuses missing words
-# for these alone: "wait", "sorry", "I mean" or "make that" also turn up in
-# plain sentences ("while we wait", "you see what I mean").
+# Which missing words the 60% guard excuses. The first group can only take
+# words back. The second also turns up in plain sentences ("while we wait",
+# "you see what I mean"), so it counts only right after a comma, and only
+# when few words went with it.
 _TAKEN_BACK_RE = re.compile(r"\b(?:no wait|wait no|scratch that|strike that|actually no|or rather)\b")
+_MAYBE_TAKEN_BACK_RE = re.compile(r"\b(?:(?:actually )?make that|i mean|i meant|sorry|wait|oops)\b")
 _LEADING_SOUNDS = {"um", "umm", "uh", "uhh", "uhm", "erm", "hmm"}
 
 
@@ -506,26 +509,41 @@ def _ratio_ok(output: str, raw_word_count: int) -> bool:
     return len(output.split()) >= raw_word_count * MIN_LENGTH_RATIO
 
 
+def _last_taken_back(words: list[str], after_comma: list[bool]) -> tuple[int, int, int] | None:
+    """The last spoken correction in ``words``: where it starts and ends, and
+    how many words before it may be excused."""
+    text = " ".join(words)
+    found = []
+    for pattern, limit in ((_TAKEN_BACK_RE, MAX_TAKEN_BACK_WORDS), (_MAYBE_TAKEN_BACK_RE, MAX_MAYBE_TAKEN_BACK_WORDS)):
+        for match in pattern.finditer(text):
+            begin = len(text[: match.start()].split())
+            if pattern is _TAKEN_BACK_RE or after_comma[begin]:
+                found.append((begin, begin + len(match.group().split()), limit))
+    # "no wait" also holds "wait": the longer phrase wins.
+    return max(found, key=lambda span: (span[1], -span[0]), default=None)
+
+
 def _taken_back_words(heard: str, output: str) -> int:
     """Words the speaker took back out loud and the model removed.
 
-    Counts only a removed run that holds an unmistakable correction
-    (``_TAKEN_BACK_RE``): the phrase itself and at most ``MAX_TAKEN_BACK_WORDS``
-    words before it. What the speaker said after the phrase is what they meant,
-    so a run that also drops some of that is not excused at all.
+    Counts only a removed run that holds a spoken correction: the phrase
+    itself and a few words before it. What the speaker said after the phrase
+    is what they meant, so a run that also drops some of that is not excused
+    at all.
     """
+    tokens = [token for token in heard.split() if _correction_words(token)]
     heard_words, output_words = _correction_words(heard), _correction_words(output)
+    after_comma = [index > 0 and tokens[index - 1][-1] == "," for index in range(len(tokens))]
     matcher = difflib.SequenceMatcher(None, heard_words, output_words, autojunk=False)
     total = 0
     for tag, start, end, _, _ in matcher.get_opcodes():
         if tag not in ("delete", "replace"):
             continue
-        phrases = list(_TAKEN_BACK_RE.finditer(" ".join(heard_words[start:end])))
-        if not phrases:
+        phrase = _last_taken_back(heard_words[start:end], after_comma[start:end])
+        if phrase is None:
             continue
-        size = len(phrases[-1].group().split())
-        before = len(phrases[-1].string[: phrases[-1].start()].split())
-        after = end - start - before - size
+        before, phrase_end, limit = phrase
+        after = end - start - phrase_end
         if after:
             # "The call is at two, no wait, the call is at three": the diff may
             # keep the first "the call is at" and drop the second one.
@@ -535,7 +553,10 @@ def _taken_back_words(heard: str, output: str) -> int:
         elif end == len(heard_words):
             # Nothing follows, so there is no corrected version to keep.
             continue
-        total += size + min(before, MAX_TAKEN_BACK_WORDS)
+        if limit == MAX_MAYBE_TAKEN_BACK_WORDS and before > limit:
+            # A whole clause went, not the few words such a phrase corrects.
+            continue
+        total += phrase_end - phrase[0] + min(before, limit)
     return total
 
 

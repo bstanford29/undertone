@@ -530,6 +530,9 @@ class TidySpeechTests(unittest.TestCase):
             ("put it in the shared drive. Scratch that. Put it in the team folder in Notion", "Put it in the team folder in Notion."),
             ("send it Tuesday no wait Wednesday", "Send it Wednesday."),
             ("the call is at two no wait the call is at three", "The call is at three."),
+            ("The budget is fifty thousand, actually make that sixty thousand.", "The budget is sixty thousand."),
+            ("Call John, I mean Jim.", "Call Jim."),
+            ("We have three workstreams, sorry, four workstreams.", "We have four workstreams."),
         )
         blocked = (
             # Content went missing with the correction: under 40% of what was heard.
@@ -543,6 +546,7 @@ class TidySpeechTests(unittest.TestCase):
             # "wait", "I mean" and "make that" are ordinary words here.
             ("ask Priya about the budget while we wait. Send Sam the report by email.", "Send Sam the report by email."),
             ("ask Priya about it, she knows what I mean. Send Sam the report by email.", "Send Sam the report by email."),
+            ("Ask Priya about the whole budget, sorry, I am late. Tell Sam.", "I am late. Tell Sam."),
             # Nothing was said after the correction.
             ("tell Sam the budget is late oh scratch that", "Tell Sam the."),
             # No correction was spoken.
