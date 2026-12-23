@@ -1015,7 +1015,7 @@ class MeetingService:
         session_id = self._session_id(session_id)
         with self._connect() as db:
             row = db.execute(
-                "SELECT title,summary FROM meeting_sessions WHERE id=?", (session_id,)
+                "SELECT title,summary,started_at FROM meeting_sessions WHERE id=?", (session_id,)
             ).fetchone()
         if row is None:
             raise ValueError("Unknown meeting session")
@@ -1023,7 +1023,7 @@ class MeetingService:
             raise ValueError("Meeting has no notes yet")
         # Only the finished notes go in. What the person typed for themselves
         # may be private, so it never reaches a draft meant for others.
-        text = self._ask_model(f"Meeting: {row[0]}\n\n{row[1]}", "email")
+        text = self._ask_model(f"Meeting: {row[0]}, {meeting_ask.day_name(row[2])}\n\n{row[1]}", "email")
         return {"title": f"Follow-up: {row[0]}", "text": text}
 
     def _meeting_exists(self, session_id: str) -> bool:

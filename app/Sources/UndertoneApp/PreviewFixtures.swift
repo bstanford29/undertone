@@ -129,7 +129,7 @@ enum PreviewFixtures {
     }
 
     static let meetingAnswer = MeetingAnswer(
-        found: true, text: "The roadmap, and names for two fields in the intake form.", sources: [],
+        found: true, text: "", sources: [],
         points: [
             MeetingAnswerPoint(text: "Northwind needs the roadmap before their next review.", sources: [
                 answerSource("Quarterly planning", "preview-quarterly", daysAgo: 3, seq: 2, at: 20, .others,

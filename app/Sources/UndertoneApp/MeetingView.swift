@@ -1059,7 +1059,7 @@ private struct PageAnswer: View {
 
     var body: some View {
         if assistant.answer != .idle, assistant.askedSessionID == sessionID {
-            HStack(alignment: .top, spacing: 14) {
+            HStack(alignment: .firstTextBaseline, spacing: 14) {
                 MeetingAnswerView(assistant: assistant, sessionID: sessionID, canOpen: canOpen, open: open)
                 Button("Close", action: close).buttonStyle(TextButtonStyle(color: Theme.secondary))
             }
@@ -1099,6 +1099,7 @@ private struct LiveTools: View {
             }
             if assistant.catchUp != .idle {
                 MeetingCatchUpPanel(assistant: assistant, transcript: transcript, retry: catchUp)
+                    .padding(.bottom, 14)
             }
         }
     }

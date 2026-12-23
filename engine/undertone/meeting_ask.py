@@ -12,7 +12,6 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from .meeting_notes import (
-    MAX_SOURCES,
     SPEAKER_NAMES,
     _content_words,
     _is_nothing,
@@ -27,6 +26,8 @@ MAX_QUESTION_CHARS = 500
 MAX_EVIDENCE_CHARS = 12_000
 MAX_EVIDENCE_TEXT_CHARS = 1_200
 MAX_POINTS = 6
+# One more than a note gets, so an answer about a change can show before and after.
+MAX_ANSWER_SOURCES = 4
 # "Catch me up" looks back this far, or to the start of a shorter meeting.
 CATCH_UP_SECONDS = 10 * 60.0
 
@@ -38,6 +39,15 @@ _NOT_FOUND = re.compile(r"^\W*not found\b", re.IGNORECASE)
 _SECTION_HINTS = {
     "Action items": {"promis", "owe", "todo", "task", "action", "commit", "follow", "deliver"},
     "Decisions": {"decid", "decision", "agre", "chos", "choos", "conclud", "settl"},
+}
+# A meeting without notes yet has no sections, so its own wording has to do.
+_SPOKEN_HINTS = {
+    "Action items": re.compile(
+        r"\b(?:i'll|i will|i can|i could|let me|i'm going to|i am going to|i promise|leave (?:it|that) (?:to|with) me)\b",
+        re.IGNORECASE),
+    "Decisions": re.compile(
+        r"\b(?:let's|let us|we'll|we will|we are going (?:to|with)|we're going (?:to|with)|agreed|decided|"
+        r"that settles)\b", re.IGNORECASE),
 }
 _WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 
@@ -159,6 +169,7 @@ def select_evidence(
     span = question_range(question, now)
     hinted = {name for name, hints in _SECTION_HINTS.items()
               if any(word.startswith(hint) for word in asked for hint in hints)}
+    has_notes = {unit["session_id"] for unit in units if unit["kind"] == "noted"}
     newest = {meeting["session_id"]: index for index, meeting in
               enumerate(sorted(meetings, key=lambda m: -m["started_at"]))}
 
@@ -168,6 +179,11 @@ def select_evidence(
         score += 1.5 * len(asked & titles[unit["session_id"]])
         if unit["section"] in hinted:
             score += 4.0
+        if unit["kind"] == "said" and unit["session_id"] not in has_notes:
+            # Only the person's own words can be their promise.
+            if any(_SPOKEN_HINTS[name].search(unit["text"].replace("\u2019", "'")) for name in hinted
+                   if name != "Action items" or unit["speaker"] == "me"):
+                score += 3.0
         if span and span[0] <= unit["started_at"] < span[1]:
             # The notes of a named day are worth reading even with no word in common.
             score += 3.0 if unit["kind"] == "noted" else 0.5
@@ -201,19 +217,19 @@ def select_evidence(
 
 
 def question_input(question: str, evidence: list[dict[str, Any]], now: float) -> str:
-    lines = [f"Today is {_day(now)}.", ""]
+    lines = [f"Today is {day_name(now)}.", ""]
     current = None
     for number, unit in enumerate(evidence, 1):
         if unit["session_id"] != current:
             current = unit["session_id"]
-            lines += ["", f"Meeting: {unit['title']}, {_day(unit['started_at'])}"]
+            lines += ["", f"Meeting: {unit['title']}, {day_name(unit['started_at'])}"]
         lines.append(_line(unit, number))
     # The question goes last, so a long list of evidence cannot push it out of mind.
     lines += ["", f"Question: {' '.join(question.split())}"]
     return "\n".join(lines)
 
 
-def _day(timestamp: float) -> str:
+def day_name(timestamp: float) -> str:
     moment = datetime.fromtimestamp(timestamp)
     return f"{moment:%A, %B} {moment.day}, {moment.year}"
 
@@ -231,7 +247,7 @@ def _cited(text: str, evidence: list[dict[str, Any]]) -> tuple[str, list[dict[st
                       ("session_id", "title", "started_at", "seq", "offset_s", "speaker", "quote")}
             if source not in sources:
                 sources.append(source)
-    return _tidy(_CITATION.sub("", text)), sources[:MAX_SOURCES]
+    return _tidy(_CITATION.sub("", text)), sources[:MAX_ANSWER_SOURCES]
 
 
 def read_answer(raw: str, evidence: list[dict[str, Any]]) -> dict[str, Any]:
@@ -259,6 +275,9 @@ def read_answer(raw: str, evidence: list[dict[str, Any]]) -> dict[str, Any]:
     text, sources = _cited(" ".join(lead), evidence)
     if not sources and not points:
         return nothing
+    if not sources:
+        # An opening like "You promised two things" names no line, and its count may be wrong.
+        text = ""
     return {"found": True, "text": text, "sources": sources, "points": points[:MAX_POINTS]}
 
 

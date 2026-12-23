@@ -341,7 +341,7 @@ struct MeetingEmailPanel: View {
                     .font(.system(size: 15))
                     .lineSpacing(4)
                     .scrollContentBackground(.hidden)
-                    .frame(minHeight: 190)
+                    .frame(minHeight: 160)
                     // The text view insets its text by 5 points.
                     .padding(.leading, -5)
                     .accessibilityLabel("Follow-up email draft")

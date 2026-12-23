@@ -59,6 +59,19 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual({unit["section"] for unit in found}, {"Action items"})
         self.assertEqual(len(found), 2)
 
+    def test_a_running_meeting_without_notes_still_has_promises_and_decisions(self):
+        running = meeting("Bake sale", 23, chunks=[
+            ("others", "I will bring the tables."), ("others", "Who bakes?"), ("others", "Nobody yet."),
+            ("me", "I\u2019ll bake two trays."), ("others", "Good."), ("others", "Right."), ("others", "Let's say May 9."),
+        ])
+        found = ask.select_evidence("What did I promise?", [running, PRICING], NOW)
+        texts = [unit["text"] for unit in found]
+        self.assertIn("I\u2019ll bake two trays.", texts)
+        self.assertIn("You will write the pricing memo.", texts)
+        self.assertNotIn("I will bring the tables.", texts, "someone else's promise is not theirs")
+        decided = [unit["text"] for unit in ask.select_evidence("What did we decide?", [running, PRICING], NOW)]
+        self.assertIn("Let's say May 9.", decided)
+
     def test_a_question_with_no_match_reads_the_notes(self):
         found = ask.select_evidence("What have we been working on?", [ROADMAP, PRICING], NOW)
         self.assertTrue(found)
@@ -106,6 +119,8 @@ class AnswerTests(unittest.TestCase):
     def test_a_claim_without_a_real_source_is_not_an_answer(self):
         for raw in ("Not found.", "It moves to March.", "It moves to March [999].", "- One [0]\n- Two"):
             self.assertFalse(ask.read_answer(raw, self.evidence)["found"], raw)
+        counted = ask.read_answer(f"You promised two things.\n- Real [{self.number}]", self.evidence)
+        self.assertEqual((counted["found"], counted["text"]), (True, ""))
         mixed = ask.read_answer(f"- Real [{self.number}]\n- Invented", self.evidence)
         self.assertEqual([point["text"] for point in mixed["points"]], ["Real"])
 
