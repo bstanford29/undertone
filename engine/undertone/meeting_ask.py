@@ -92,17 +92,30 @@ def question_range(question: str, now: float) -> tuple[float, float] | None:
     return (span[0].timestamp(), span[1].timestamp()) if span else None
 
 
-_MONTH = (r"(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*")
+_MONTH = (
+    r"(?:january|february|march|april|may|june|july|august|september|october|november|december|"
+    r"jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\b"
+)
 _PART = r"(?:\s+(?P<part>morning|afternoon|evening|night))?"
 _NAMED_DAY = re.compile(
     rf"\b(?P<word>today|tonight|tomorrow|yesterday)\b(?!['\u2019]){_PART}", re.IGNORECASE)
 _BARE_WEEKDAY = re.compile(
     # Not "last Monday", "every Friday" or "next Friday", which people mean differently.
     r"(?<!last )(?<!past )(?<!every )(?<!each )(?<!next )(?<!previous )"
+    r"(?<!week from )(?<!weeks from )"
     rf"\b(?P<word>{'|'.join(_WEEKDAYS)})\b(?!['\u2019]){_PART}"
     # Not a day that already has its date, before or after it.
-    rf"(?!,?\s+(?:the\s+)?(?:\d|{_MONTH}\b))(?!\s+(?:week|before last)\b)", re.IGNORECASE)
-_DATED_BEFORE = re.compile(rf"(?:\b{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?|\d),?\s+$", re.IGNORECASE)
+    rf"(?!,?\s+(?:the\s+)?(?:\d|{_MONTH}))(?!\s+(?:week|before last|after next|after that)\b)", re.IGNORECASE)
+_DATED_BEFORE = re.compile(r"\d(?:st|nd|rd|th)?,?\s+$", re.IGNORECASE)
+# "The bug we found Tuesday" is over, whatever else its sentence says. A plan told
+# as a past act, such as "offered to send it Friday", is still to come, and so is
+# "will be ordered on Thursday".
+_JUST_HAPPENED = re.compile(
+    r"\b(?<!be )(?!(?:need|offered|agreed|promised|planned|scheduled|supposed|expected|asked|wanted|needed)\b)"
+    r"(?:[a-z]+ed|sent|found|made|got|told|said|met|saw|wrote|gave|took|came|left|lost|broke|built|bought|"
+    r"brought|ran|spoke|talked|heard|held|began|chose|paid|done|gone|seen)\b(?:\s+[\w']+){0,4}\s+$",
+    re.IGNORECASE)
+_AFTER_PREPOSITION = re.compile(r"\b(?:on|by|until|till|before|after|since|from|through|of|for|to|than)\s+$", re.IGNORECASE)
 _AHEAD = re.compile(
     r"\b(?:will|going to|can|could|should|must|need|needs|have to|has to|due|by|until|before|let's|let us|"
     r"plan|plans|want|wants)\b|'ll\b", re.IGNORECASE)
@@ -124,12 +137,17 @@ def date_days(text: str, started_at: float, *, ahead: bool = False) -> str:
     def named(match: re.Match[str]) -> str:
         word = match["word"].casefold()
         days = {"tomorrow": 1, "yesterday": -1}.get(word, 0)
-        return written(start + timedelta(days=days), "night" if word == "tonight" else match["part"])
+        day = written(start + timedelta(days=days), "night" if word == "tonight" else match["part"])
+        if _AFTER_PREPOSITION.search(match.string[: match.start()]):
+            return day
+        return ("On " if match["word"][0].isupper() else "on ") + day
 
     def weekday(match: re.Match[str]) -> str:
         days = (_WEEKDAYS.index(match["word"].casefold()) - start.weekday()) % 7
         # The meeting's own weekday could mean today or a week from now.
-        if days == 0 or _DATED_BEFORE.search(match.string[: match.start()]):
+        before = match.string[: match.start()].replace("\u2019", "'")
+        over = _JUST_HAPPENED.search(before) and not re.search(r"\b(?:by|until|till)\s+$", before, re.IGNORECASE)
+        if days == 0 or _DATED_BEFORE.search(before) or over:
             return match[0]
         return written(start + timedelta(days=days), match["part"])
 

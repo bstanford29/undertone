@@ -112,10 +112,16 @@ class DateTests(unittest.TestCase):
 
     def test_clear_days_get_their_date(self):
         for text, expected in {
-            "I will call Priya tomorrow.": "I will call Priya Thursday, December 17.",
-            "Can you send it tonight?": "Can you send it Wednesday night, December 16?",
-            "It broke yesterday.": "It broke Tuesday, December 15.",
+            "I will call Priya tomorrow.": "I will call Priya on Thursday, December 17.",
+            "Tomorrow we meet.": "On Thursday, December 17 we meet.",
+            "I need it by tomorrow.": "I need it by Thursday, December 17.",
+            "On Friday Marcus will bring flyers.": "On Friday, December 18 Marcus will bring flyers.",
+            "Lumber will be ordered on Thursday.": "Lumber will be ordered on Thursday, December 17.",
+            "I can do what I offered to do Friday.": "I can do what I offered to do Friday, December 18.",
+            "Can you send it tonight?": "Can you send it on Wednesday night, December 16?",
+            "It broke yesterday.": "It broke on Tuesday, December 15.",
             "I\u2019ll email them on Friday morning.": "I\u2019ll email them on Friday morning, December 18.",
+            "Can we have it done by Friday?": "Can we have it done by Friday, December 18?",
             "It is due by Monday.": "It is due by Monday, December 21.",
         }.items():
             self.assertEqual(self.dated(text), expected)
@@ -125,14 +131,17 @@ class DateTests(unittest.TestCase):
 
     def test_unclear_or_dated_days_keep_their_words(self):
         for text in ("We will move it to Saturday, May 9.", "We will meet May 9, Saturday.", "It will be Friday the 18th.",
-                     "We shipped on Monday.", "We will fix what broke last Monday.", "We will meet every Friday.",
+                     "We shipped on Monday.", "We need the report Dana sent Monday.", "I can confirm we shipped Monday.",
+                     "I will fix the bug we found Tuesday.", "We need what you sent me on Monday.",
+                     "Let's meet a week from Friday.", "I will do it the Friday after next.", "We will open on the 18th, Friday.",
+                     "We will fix what broke last Monday.", "We will meet every Friday.",
                      "We will meet next Friday.", "I will do it on Wednesday.", "I will use Friday's numbers.",
                      "It will use tomorrow's numbers.", "I will be done, it was due Monday."):
             self.assertEqual(self.dated(text), text)
 
     def test_the_model_reads_dates_but_the_quote_stays_exact(self):
         unit = next(unit for unit in ask.select_evidence("x", [ROADMAP], NOW) if unit["seq"] == 3 and unit["kind"] == "said")
-        self.assertIn("I will send version four Wednesday, December 23.", ask._line(unit, 1))
+        self.assertIn("I will send version four on Wednesday, December 23.", ask._line(unit, 1))
         self.assertEqual(unit["quote"], "I will send version four today.")
 
     def test_only_action_items_are_ahead_by_themselves(self):
