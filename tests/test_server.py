@@ -156,7 +156,10 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.engine.cleanup_status, "error")
 
     def test_warm_uses_generic_message_for_other_failures(self):
-        with patch("undertone.stt.Transcriber", side_effect=RuntimeError("boom")):
+        # Patched at the factory, so no real speech or cleanup model loads
+        # where parakeet_mlx and Ollama are installed.
+        with patch("undertone.stt.make_transcriber", side_effect=RuntimeError("boom")), \
+                patch("undertone.cleanup._call_ollama", side_effect=AssertionError("no model call")):
             self.engine.warm()
 
         self.assertEqual(
