@@ -263,7 +263,8 @@ final class AppModel: ObservableObject {
         engine = EngineClient(path: configured ?? NSString(string: "~/.undertone/engine.sock").expandingTildeInPath)
         self.previewMode = previewMode
         editWatcher = EditWatcher(inserter: inserter)
-        meetings = MeetingModel(engine: EngineClient(path: configured ?? NSString(string: "~/.undertone/engine.sock").expandingTildeInPath),
+        let socket = configured ?? NSString(string: "~/.undertone/engine.sock").expandingTildeInPath
+        meetings = MeetingModel(engine: EngineClient(path: socket), assistantEngine: EngineClient(path: socket),
                                 previewMode: previewMode, manifestURL: manifestURL)
         meetingsObservation = meetings.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()

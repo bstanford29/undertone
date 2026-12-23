@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from . import meeting_notes
+from . import meeting_ask, meeting_notes
 from .meeting_notes import clock_time
 
 logger = logging.getLogger(__name__)
@@ -38,6 +38,8 @@ MAX_PAGE_SIZE = 100
 MAX_SUMMARY_SECTION_CHARS = 12_000
 MAX_SUMMARY_INPUT_CHARS = 12_000
 MAX_SUMMARY_ROUNDS = 8
+# How many of the newest meetings one question looks through.
+MAX_ASK_MEETINGS = 100
 
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 
@@ -947,6 +949,92 @@ class MeetingService:
             "filename": meeting_notes.export_filename(row[0], fmt),
             "content": meeting_notes.export_transcript(session, fmt=fmt, exact=exact),
         }
+
+    # ----- questions ------------------------------------------------------
+    #
+    # These read and never write, and they do not take the service lock: the
+    # model can need a minute, and a meeting in progress must keep saving audio.
+
+    def _ask_model(self, text: str, mode: str) -> str:
+        if not self._summarize_takes_mode:
+            raise RuntimeError("questions need a mode-aware model")
+        answer = self._summarize(text, mode)
+        if not isinstance(answer, str) or not answer.strip():
+            raise RuntimeError("the model returned no text")
+        return answer.strip()
+
+    def _meeting_text(self, session_id: str | None) -> list[dict[str, Any]]:
+        """Notes and transcript of one meeting, or of the newest ones."""
+        where, values = ("WHERE id=?", (session_id,)) if session_id else ("", ())
+        with self._connect() as db:
+            rows = db.execute(
+                f"""SELECT id,title,started_at,summary,notes,summary_links FROM meeting_sessions
+                    {where} ORDER BY started_at DESC, id DESC LIMIT ?""",
+                (*values, MAX_ASK_MEETINGS),
+            ).fetchall()
+        return [
+            {"session_id": row[0], "title": row[1], "started_at": row[2], "summary": row[3] or "",
+             "notes": row[4] or "", "links": self._json_list(row[5]), "chunks": self._all_chunks(row[0])}
+            for row in rows
+        ]
+
+    def ask(self, question: Any, session_id: str | None = None, *, now: float | None = None) -> dict[str, Any]:
+        """Answer from one meeting, or from all of them, with the lines it came from."""
+        question = self._body(question, "question", meeting_ask.MAX_QUESTION_CHARS).strip()
+        if not question:
+            raise ValueError("Question is empty")
+        if session_id is not None:
+            session_id = self._session_id(session_id)
+        meetings = self._meeting_text(session_id)
+        if session_id is not None and not meetings:
+            raise ValueError("Unknown meeting session")
+        moment = time.time() if now is None else now
+        evidence = meeting_ask.select_evidence(question, meetings, moment)
+        if evidence:
+            raw = self._ask_model(meeting_ask.question_input(question, evidence, moment), "ask")
+        else:
+            raw = "Not found."
+        return {**meeting_ask.read_answer(raw, evidence), "searched": len(meetings)}
+
+    def catch_up(self, session_id: str) -> dict[str, Any]:
+        """What was said lately in a meeting. It works while the meeting runs."""
+        session_id = self._session_id(session_id)
+        if not self._meeting_exists(session_id):
+            raise ValueError("Unknown meeting session")
+        chunks = meeting_ask.catch_up_chunks(self._all_chunks(session_id))
+        if not chunks:
+            return {"lines": [], "from_s": None}
+        transcript = "\n".join(
+            f"[{clock_time(chunk['offset_s'])}] {chunk['speaker']}: {chunk['text']}" for chunk in chunks
+        )
+        raw = self._ask_model(transcript, "catchup")
+        lines = meeting_ask.read_catch_up(raw, chunks)
+        if not lines:
+            # Something was said, so an empty answer would wrongly read as silence.
+            raise RuntimeError("no line of the answer had a source")
+        return {"lines": lines, "from_s": chunks[0]["offset_s"]}
+
+    def follow_up(self, session_id: str) -> dict[str, Any]:
+        """A draft email from the notes. It is returned, never stored or sent."""
+        session_id = self._session_id(session_id)
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT title,summary,started_at FROM meeting_sessions WHERE id=?", (session_id,)
+            ).fetchone()
+        if row is None:
+            raise ValueError("Unknown meeting session")
+        if not (row[1] or "").strip():
+            raise ValueError("Meeting has no notes yet")
+        # Only the finished notes go in. What the person typed for themselves
+        # may be private, so it never reaches a draft meant for others.
+        text = self._ask_model(f"Meeting: {row[0]}, {meeting_ask.day_name(row[2])}\n\n{meeting_ask.dated_notes(row[1], row[2])}", "email")
+        return {"title": f"Follow-up: {row[0]}", "text": text}
+
+    def _meeting_exists(self, session_id: str) -> bool:
+        with self._connect() as db:
+            return db.execute(
+                "SELECT 1 FROM meeting_sessions WHERE id=?", (session_id,)
+            ).fetchone() is not None
 
     def list_sessions(self, limit: int = MAX_PAGE_SIZE) -> list[dict[str, Any]]:
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= MAX_PAGE_SIZE:

@@ -121,6 +121,9 @@ idempotent, while a mismatch is rejected.
 {"id":25,"op":"meeting.export","session_id":"<session_id>","format":"txt","exact":false}
 {"id":27,"op":"meeting.todo","session_id":"<session_id>","text":"You send the report","done":true}
 {"id":28,"op":"meeting.todos","limit":50}
+{"id":29,"op":"meeting.ask","question":"When does the launch move to?","session_id":"<session_id>"}
+{"id":30,"op":"meeting.catchup","session_id":"<session_id>"}
+{"id":31,"op":"meeting.followup","session_id":"<session_id>"}
 ```
 
 `meeting.start` returns a `session` object containing `session_id`, timestamps,
@@ -147,6 +150,20 @@ person's own open items across the 100 newest meetings, each with `session_id`,
 `meeting.export` returns `filename` and `content` for the whole transcript.
 `format` is `txt`, `md` or `srt`. `exact:true` keeps every um and uh. The engine
 writes no file; the app saves the content where the person can find it.
+
+`meeting.ask` answers one question of up to 500 characters from the meeting in
+`session_id`, or from the 100 newest meetings without one. It returns `answer`
+with `found`, `text`, `sources`, `points` (each with `text` and `sources`) and
+`searched`, the number of meetings looked through. A source names the meeting,
+the chunk `seq` and `offset_s` when it was spoken, and the `quote`. Anything the
+model says without a real source is dropped; when nothing is left, `found` is
+false. `meeting.catchup` returns `catch_up` with up to six `lines` about the last
+ten minutes, each with `sources` (chunk `seq` numbers), and `from_s`. It works
+during the meeting and returns no lines when nothing has been said.
+`meeting.followup` drafts an email from the finished notes as `title` and `text`.
+It leaves out what the person typed for themselves, stores nothing and sends
+nothing. All three run the high local model, change nothing, and do not hold up
+the meeting being recorded.
 
 Set `obsidian_vault_path` explicitly through `config.update` before exporting:
 

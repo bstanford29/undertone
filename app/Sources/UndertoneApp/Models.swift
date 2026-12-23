@@ -369,6 +369,8 @@ struct EngineResponse: Codable, Equatable, Sendable {
     let filename: String?
     let content: String?
     let todos: [MeetingTodo]?
+    let answer: MeetingAnswer?
+    let catchUp: MeetingCatchUp?
 
     enum CodingKeys: String, CodingKey {
         case id, raw, clean, cleanText = "clean_text", rewrite, sttMS = "stt_ms", llmMS = "llm_ms", model, whisper, cleanup
@@ -385,7 +387,7 @@ struct EngineResponse: Codable, Equatable, Sendable {
         case chunk, seq, done, chunksSent = "chunks_sent"
         case streamTruncated = "stream_truncated", streamInterrupted = "stream_interrupted"
         case liveUnits = "live_units", liveFallback = "live_fallback", liveReleaseMS = "live_release_ms"
-        case filename, content, todos
+        case filename, content, todos, answer, catchUp = "catch_up"
     }
 }
 

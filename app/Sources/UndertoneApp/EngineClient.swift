@@ -14,6 +14,8 @@ actor EngineClient {
     /// Writing notes for a long meeting takes several local model calls in one
     /// request, so it may be quiet for far longer than anything else.
     static let meetingNotesTimeoutSeconds = 30 * 60
+    /// One model call, which the engine itself gives up on after five minutes.
+    static let meetingQuestionTimeoutSeconds = 6 * 60
 
     func request(op: String, fields: [String: JSONValue] = [:], timeoutSeconds: Int = 120) throws -> EngineResponse {
         var payload = fields
@@ -105,6 +107,24 @@ actor EngineClient {
 
     func meetingOpenTodos() throws -> EngineResponse {
         try request(op: "meeting.todos", fields: ["limit": .number(50)])
+    }
+
+    /// Asks one meeting, or all of them when `sessionID` is nil.
+    func meetingAsk(question: String, sessionID: String?) throws -> EngineResponse {
+        var fields: [String: JSONValue] = ["question": .string(question)]
+        if let sessionID { fields["session_id"] = .string(sessionID) }
+        return try request(op: "meeting.ask", fields: fields, timeoutSeconds: Self.meetingQuestionTimeoutSeconds)
+    }
+
+    func meetingCatchUp(sessionID: String) throws -> EngineResponse {
+        try request(op: "meeting.catchup", fields: ["session_id": .string(sessionID)],
+                    timeoutSeconds: Self.meetingQuestionTimeoutSeconds)
+    }
+
+    /// Drafts a follow-up email from the finished notes. The engine keeps no copy.
+    func meetingFollowUp(sessionID: String) throws -> EngineResponse {
+        try request(op: "meeting.followup", fields: ["session_id": .string(sessionID)],
+                    timeoutSeconds: Self.meetingQuestionTimeoutSeconds)
     }
 
     /// Ends the meeting, writes its notes, and exports them when a vault is set.
