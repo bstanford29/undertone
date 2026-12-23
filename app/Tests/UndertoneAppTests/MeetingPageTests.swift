@@ -266,4 +266,90 @@ final class MeetingPageTests: XCTestCase {
         await assistant.ask("   ")
         XCTAssertEqual(assistant.question, "When?", "an empty question asks nothing")
     }
+
+    // MARK: Before a meeting
+
+    private let noon = Date(timeIntervalSince1970: 1_800_014_400)
+
+    private func upcoming(_ title: String, inMinutes start: Double, lasting: Double = 30, people: [String] = []) -> UpcomingMeeting {
+        UpcomingMeeting(id: title, title: title, startsAt: noon.addingTimeInterval(start * 60),
+                        endsAt: noon.addingTimeInterval((start + lasting) * 60), people: people)
+    }
+
+    func testWhatIsNextToday() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        let left = UpcomingMeeting.remaining(
+            [upcoming("Later", inMinutes: 60), upcoming("Over", inMinutes: -60), upcoming("Tomorrow", inMinutes: 24 * 60),
+             upcoming("On now", inMinutes: -5)], now: noon, calendar: calendar)
+        XCTAssertEqual(left.map(\.title), ["On now", "Later"])
+        XCTAssertEqual(upcoming("a", inMinutes: 18.4).countdown(now: noon), "In 19 minutes")
+        XCTAssertEqual(upcoming("a", inMinutes: 1).countdown(now: noon), "In 1 minute")
+        XCTAssertEqual(upcoming("a", inMinutes: -3).countdown(now: noon), "Now")
+        XCTAssertEqual(upcoming("a", inMinutes: 0, people: ["Priya", "Jo", "Sam", "Lee"]).peopleText, "Priya, Jo and 2 others")
+        XCTAssertNil(upcoming("a", inMinutes: 0).peopleText)
+        XCTAssertEqual(UpcomingMeeting.personName("priya@example.com"), "priya")
+    }
+
+    func testARecordingTakesACalendarTitleOnlyWhenOneMeetingFits() {
+        let soon = upcoming("Soon", inMinutes: 8), later = upcoming("Later", inMinutes: 45)
+        XCTAssertEqual(UpcomingMeeting.happening([soon, later], now: noon)?.title, "Soon")
+        XCTAssertNil(UpcomingMeeting.happening([later], now: noon))
+        XCTAssertNil(UpcomingMeeting.happening([soon, upcoming("Also", inMinutes: 0)], now: noon))
+    }
+
+    func testLastTimeIsTheNewestFinishedMeetingWithThatName() {
+        func session(_ id: String, _ title: String, at start: Double, ended: Bool = true) -> MeetingSession {
+            MeetingSession(sessionID: id, title: title, startedAt: start, endedAt: ended ? start + 60 : nil,
+                           status: ended ? "ended" : "recording")
+        }
+        let sessions = [session("old", "Roadmap review", at: 1), session("new", "Zoom · roadmap  Review", at: 2),
+                        session("other", "Roadmap", at: 3), session("live", "Roadmap review", at: 4, ended: false)]
+        XCTAssertEqual(UpcomingMeeting.lastTime("Roadmap review", in: sessions)?.id, "new")
+        XCTAssertNil(UpcomingMeeting.lastTime("Budget", in: sessions))
+        XCTAssertNil(UpcomingMeeting.lastTime("  ", in: sessions))
+    }
+
+    func testPlansAreKeptUntilUsedOrLongOver() {
+        var plans = MeetingPlans()
+        plans.set("ask about dates", for: upcoming("a", inMinutes: 10))
+        XCTAssertEqual(plans["a"], "ask about dates")
+        plans.prune(now: noon.addingTimeInterval(13 * 86_400))
+        XCTAssertEqual(plans["a"], "ask about dates")
+        plans.prune(now: noon.addingTimeInterval(16 * 86_400))
+        XCTAssertEqual(plans["a"], "")
+        plans.set("x", for: upcoming("b", inMinutes: 0))
+        plans.set("", for: upcoming("b", inMinutes: 0))
+        XCTAssertEqual(plans, MeetingPlans())
+    }
+
+    // MARK: Voices
+
+    func testVoicesSplitATurnAndKeepEveryWord() {
+        let turns = MeetingTurn.build(PreviewFixtures.voicedTranscript, exact: true)
+        XCTAssertEqual(turns.prefix(2).map(\.voice), [1, 2])
+        XCTAssertEqual(turns.prefix(2).map(\.id), [0, 100_000])
+        XCTAssertEqual(Set(turns.map(\.id)).count, turns.count)
+        XCTAssertEqual(turns[1].chunks[0].startInFile, 5)
+        let whole = MeetingTurn.build(PreviewFixtures.finishedTranscript, exact: true)
+        XCTAssertEqual(turns.map { $0.text(exact: true) }.joined(separator: " "),
+                       whole.map { $0.text(exact: true) }.joined(separator: " "))
+    }
+
+    func testVoicesAreCalledByTheNameTheyWereGiven() {
+        XCTAssertEqual(MeetingTurn.name(.others, voice: 1, names: ["1": "Priya"]), "Priya")
+        XCTAssertEqual(MeetingTurn.name(.others, voice: 2, names: ["1": "Priya"]), "Voice 2")
+        XCTAssertEqual(MeetingTurn.name(.others, voice: nil, names: nil), "Others")
+        XCTAssertEqual(MeetingTurn.name(.me, voice: nil, names: nil), "Me")
+        XCTAssertEqual(MeetingTurn.people(PreviewFixtures.voicedTranscript[0], names: ["1": "Priya"]), "Priya and Voice 2")
+    }
+
+    func testAChunkReadsItsVoicesAndAnOlderEngineSendsNone() throws {
+        let plain = #"{"seq":3,"offset_s":30,"duration_s":10,"speaker":"others","status":"complete","text":"Yes. No."}"#
+        XCTAssertEqual(try JSONDecoder().decode(MeetingChunkRecord.self, from: Data(plain.utf8)).pieces.count, 1)
+        let voiced = plain.dropLast() + #","voices":[{"voice":1,"start":0,"end":4,"text":"Yes.","clean_text":"Yes."},{"voice":2,"start":4,"end":10,"text":"No.","clean_text":"No."}]}"#
+        let pieces = try JSONDecoder().decode(MeetingChunkRecord.self, from: Data(voiced.utf8)).pieces
+        XCTAssertEqual(pieces.map(\.offsetS), [30, 34])
+        XCTAssertEqual(pieces.map(\.text), ["Yes.", "No."])
+    }
 }

@@ -114,6 +114,20 @@ enum PreviewFixtures {
                            cleanText: "Two fields in the intake form still have no name."),
     ]
 
+    /// The same meeting after its voices were told apart. The first part has two.
+    static let voicedTranscript = finishedTranscript.map { chunk in
+        guard chunk.speaker == .others, let text = chunk.text else { return chunk }
+        var voiced = chunk
+        voiced.voices = chunk.seq == 0
+            ? [MeetingVoicePart(voice: 1, start: 0, end: 5, text: "Um, so the v4 plan is confirmed,",
+                                cleanText: "So the v4 plan is confirmed,"),
+               MeetingVoicePart(voice: 2, start: 5, end: 10, text: "and it replaces the v3 diagram.",
+                                cleanText: "and it replaces the v3 diagram.")]
+            : [MeetingVoicePart(voice: chunk.seq == 2 ? 1 : 2, start: 0, end: chunk.durationS, text: text,
+                                cleanText: chunk.cleanText)]
+        return voiced
+    }
+
     static let meetingLinks = [
         MeetingNoteLink(section: "Key points", text: "The v4 sprint plan is confirmed and replaces the v3 diagram.",
                         note: "is v4 final?", sources: [0]),
@@ -161,6 +175,13 @@ enum PreviewFixtures {
 
     I will send v4 to Priya on Tuesday. Two fields in the intake form still need names. Who can pick those?
     """)
+
+    static let upcomingMeetings = [
+        UpcomingMeeting(id: "preview-next", title: "Quarterly planning", startsAt: Date(timeIntervalSince1970: now + 19 * 60),
+                        endsAt: Date(timeIntervalSince1970: now + 49 * 60), people: ["Priya", "Jordan"]),
+        UpcomingMeeting(id: "preview-later", title: "Northwind check-in", startsAt: Date(timeIntervalSince1970: now + 100 * 60),
+                        endsAt: Date(timeIntervalSince1970: now + 130 * 60), people: ["Sam"]),
+    ]
 
     static let openTodos = [
         MeetingTodo(text: "You send v4 to Priya on Tuesday.", done: false, mine: true,

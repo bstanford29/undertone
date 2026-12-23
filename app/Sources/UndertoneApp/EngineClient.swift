@@ -127,6 +127,26 @@ actor EngineClient {
                     timeoutSeconds: Self.meetingQuestionTimeoutSeconds)
     }
 
+    func meetingVoicesStatus() throws -> EngineResponse {
+        try request(op: "meeting.voices_status")
+    }
+
+    /// Downloads the two voice models once. Nothing about a meeting is sent.
+    func meetingVoicesInstall() throws -> EngineResponse {
+        try request(op: "meeting.voices_install", timeoutSeconds: Self.meetingQuestionTimeoutSeconds)
+    }
+
+    func meetingFindVoices(sessionID: String) throws -> EngineResponse {
+        try request(op: "meeting.voices", fields: ["session_id": .string(sessionID)],
+                    timeoutSeconds: Self.meetingNotesTimeoutSeconds)
+    }
+
+    func meetingNameVoice(sessionID: String, voice: Int, name: String) throws -> EngineResponse {
+        try request(op: "meeting.name_voice", fields: [
+            "session_id": .string(sessionID), "voice": .number(Double(voice)), "name": .string(name),
+        ])
+    }
+
     /// Ends the meeting, writes its notes, and exports them when a vault is set.
     func meetingEnd(sessionID: String) throws -> EngineResponse {
         try request(op: "meeting.end", fields: ["session_id": .string(sessionID)],

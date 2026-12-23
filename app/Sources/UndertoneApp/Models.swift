@@ -125,14 +125,36 @@ struct MeetingChunkRecord: Codable, Identifiable, Equatable, Sendable {
     let voiceActivity: Bool?
     /// The same words without um and uh. An older engine does not send it.
     let cleanText: String?
+    /// Which of the other people said which words, once voices were told apart.
+    var voices: [MeetingVoicePart]?
+    /// Set only on a piece of a chunk that belongs to one voice; see `pieces`.
+    var voice: Int?
+    var piece = 0
+    /// Where this piece begins in the chunk's audio file.
+    var startInFile = 0.0
 
     var id: Int { seq }
+
+    /// The chunk cut where the voice changes, or the chunk itself.
+    var pieces: [MeetingChunkRecord] {
+        guard let voices, !voices.isEmpty else { return [self] }
+        return voices.enumerated().map { index, part in
+            var piece = MeetingChunkRecord(
+                seq: seq, offsetS: offsetS + part.start, durationS: part.end - part.start, speaker: speaker,
+                status: status, text: part.text, sttMS: sttMS, errorCode: errorCode, retainedPath: retainedPath,
+                sourcePath: sourcePath, voiceActivity: voiceActivity, cleanText: part.cleanText)
+            piece.voice = part.voice
+            piece.piece = index
+            piece.startInFile = part.start
+            return piece
+        }
+    }
 
     enum CodingKeys: String, CodingKey {
         case seq, offsetS = "offset_s", durationS = "duration_s", speaker, status, text
         case sttMS = "stt_ms", errorCode = "error_code", retainedPath = "retained_path"
         case sourcePath = "source_path", voiceActivity = "voice_activity"
-        case cleanText = "clean_text"
+        case cleanText = "clean_text", voices
     }
 
     init(seq: Int, offsetS: Double, durationS: Double, speaker: MeetingSpeaker,
@@ -210,6 +232,8 @@ struct MeetingSession: Codable, Identifiable, Equatable, Sendable {
     var searchText: String?
     var links: [MeetingNoteLink]?
     var todos: [MeetingTodo]?
+    /// Names given to voices, by voice number.
+    var voiceNames: [String: String]?
 
     var id: String { sessionID }
 
@@ -243,7 +267,7 @@ struct MeetingSession: Codable, Identifiable, Equatable, Sendable {
         case status, summary, notePath = "note_path", transcriptPath = "transcript_path"
         case chunkCount = "chunk_count", chunks, notes, titleSource = "title_source"
         case summaryEdited = "summary_edited", updatedAt = "updated_at", searchText = "search_text"
-        case links, todos
+        case links, todos, voiceNames = "voice_names"
     }
 
     init(from decoder: Decoder) throws {
@@ -265,6 +289,7 @@ struct MeetingSession: Codable, Identifiable, Equatable, Sendable {
         searchText = try c.decodeIfPresent(String.self, forKey: .searchText)
         links = try c.decodeIfPresent([MeetingNoteLink].self, forKey: .links)
         todos = try c.decodeIfPresent([MeetingTodo].self, forKey: .todos)
+        voiceNames = try c.decodeIfPresent([String: String].self, forKey: .voiceNames)
     }
 
     /// SQLite stores the edited flag as 0 or 1; a newer engine sends a boolean.
@@ -374,6 +399,7 @@ struct EngineResponse: Codable, Equatable, Sendable {
     let todos: [MeetingTodo]?
     let answer: MeetingAnswer?
     let catchUp: MeetingCatchUp?
+    let voices: MeetingVoicesStatus?
     let lastReview: SpeechReview?
     let running: Bool?
     /// A dictation in pieces from `speech.removed_row`. Transcription answers
@@ -404,7 +430,7 @@ struct EngineResponse: Codable, Equatable, Sendable {
         case chunk, seq, done, chunksSent = "chunks_sent"
         case streamTruncated = "stream_truncated", streamInterrupted = "stream_interrupted"
         case liveUnits = "live_units", liveFallback = "live_fallback", liveReleaseMS = "live_release_ms"
-        case filename, content, todos, answer, catchUp = "catch_up"
+        case filename, content, todos, answer, catchUp = "catch_up", voices
         case lastReview = "last_review", running, segments
     }
 }
