@@ -1,0 +1,294 @@
+"""Pure helpers for questions about meetings: what to show the model, and what to keep.
+
+The model only ever sees numbered evidence from this Mac's own meetings, and an
+answer is kept only where it names a number that was really there. Nothing here
+touches the database, the network, or a model.
+"""
+from __future__ import annotations
+
+import math
+import re
+from datetime import datetime, timedelta
+from typing import Any
+
+from .meeting_notes import (
+    MAX_SOURCES,
+    SPEAKER_NAMES,
+    _content_words,
+    _is_nothing,
+    _tidy,
+    clean_text,
+    clock_time,
+    link_summary,
+    typed_lines,
+)
+
+MAX_QUESTION_CHARS = 500
+MAX_EVIDENCE_CHARS = 12_000
+MAX_EVIDENCE_TEXT_CHARS = 1_200
+MAX_POINTS = 6
+# "Catch me up" looks back this far, or to the start of a shorter meeting.
+CATCH_UP_SECONDS = 10 * 60.0
+
+_CITATION = re.compile(r"\[\s*\d{1,4}(?:\s*(?:,|;|-|–|and)\s*\d{1,4})*\s*\]")
+_ANSWER_BULLET = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+(.*)$")
+_NOT_FOUND = re.compile(r"^\W*not found\b", re.IGNORECASE)
+
+# Question words that point at one section of the notes more than at any wording.
+_SECTION_HINTS = {
+    "Action items": {"promis", "owe", "todo", "task", "action", "commit", "follow", "deliver"},
+    "Decisions": {"decid", "decision", "agre", "chos", "choos", "conclud", "settl"},
+}
+_WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+
+
+def _stem(word: str) -> str:
+    """Enough to match "moved" with "move" and "fields" with "field"."""
+    word = word.removesuffix("'s")
+    for ending in ("ing", "ed", "es", "s", "e"):
+        if word.endswith(ending) and len(word) - len(ending) >= 3:
+            return word[: -len(ending)]
+    return word
+
+
+def _stems(text: str) -> set[str]:
+    return {_stem(word) for word in _content_words(text)}
+
+
+def question_range(question: str, now: float) -> tuple[float, float] | None:
+    """The days a question names, such as "yesterday" or "last week".
+
+    A named day only moves its meetings up the list. It never hides the others,
+    because "is it due this week" is about the plan and not about the meeting.
+    """
+    text = question.casefold()
+    today = datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0)
+    monday = today - timedelta(days=today.weekday())
+    span = None
+    if re.search(r"\b(?:today|this morning|this afternoon)\b", text):
+        span = (today, today + timedelta(days=1))
+    elif re.search(r"\byesterday\b", text):
+        span = (today - timedelta(days=1), today)
+    elif re.search(r"\blast week\b", text):
+        span = (monday - timedelta(days=7), monday)
+    elif re.search(r"\bthis week\b", text):
+        span = (monday, monday + timedelta(days=7))
+    else:
+        for index, name in enumerate(_WEEKDAYS):
+            if re.search(rf"\b{name}\b", text):
+                day = today - timedelta(days=(today.weekday() - index) % 7)
+                span = (day, day + timedelta(days=1))
+                break
+    return (span[0].timestamp(), span[1].timestamp()) if span else None
+
+
+def _units(meeting: dict[str, Any]) -> list[dict[str, Any]]:
+    """Everything in one meeting the model may quote: speech, notes, typed lines."""
+    base = {key: meeting[key] for key in ("session_id", "title", "started_at")}
+    spoken: dict[int, dict[str, Any]] = {}
+    for chunk in sorted(meeting["chunks"], key=lambda c: (c["offset_s"], c["seq"])):
+        text = clean_text(chunk.get("text")).strip()
+        if text:
+            spoken[chunk["seq"]] = {
+                **base, "kind": "said", "section": "", "seq": chunk["seq"],
+                "offset_s": float(chunk["offset_s"]), "speaker": chunk["speaker"],
+                "text": text, "quote": text,
+            }
+    sources = {link.get("text"): link.get("sources") or [] for link in meeting.get("links") or []}
+    noted = []
+    section = ""
+    for line in (meeting.get("summary") or "").splitlines():
+        if line.lstrip().startswith("#"):
+            section = line.strip().lstrip("#").strip()
+            continue
+        bullet = _ANSWER_BULLET.match(line)
+        text = (bullet.group(1) if bullet else line).strip()
+        if not text or _is_nothing(text):
+            continue
+        source = next((spoken[seq] for seq in sources.get(text, []) if seq in spoken), None)
+        noted.append({
+            **base, "kind": "noted", "section": section, "text": text,
+            "seq": source["seq"] if source else None,
+            "offset_s": source["offset_s"] if source else None,
+            "speaker": source["speaker"] if source else None,
+            "quote": source["quote"] if source else text,
+        })
+    typed = [
+        {**base, "kind": "typed", "section": "", "seq": None, "offset_s": None,
+         "speaker": None, "text": text, "quote": text}
+        for text in typed_lines(meeting.get("notes") or "")
+    ]
+    return noted + typed + list(spoken.values())
+
+
+def _line(unit: dict[str, Any], number: int) -> str:
+    text = unit["text"]
+    if len(text) > MAX_EVIDENCE_TEXT_CHARS:
+        text = text[:MAX_EVIDENCE_TEXT_CHARS].rsplit(" ", 1)[0]
+    if unit["kind"] == "said":
+        return f"[{number}] {clock_time(unit['offset_s'])} {SPEAKER_NAMES.get(unit['speaker'], unit['speaker'])}: {text}"
+    if unit["kind"] == "typed":
+        return f"[{number}] Me, typed: {text}"
+    return f"[{number}] Notes{', ' + unit['section'] if unit['section'] else ''}: {text}"
+
+
+def _cost(unit: dict[str, Any]) -> int:
+    """About how many characters a line adds, with its number, time and name."""
+    return min(len(unit["text"]), MAX_EVIDENCE_TEXT_CHARS) + 48
+
+
+def select_evidence(
+    question: str, meetings: list[dict[str, Any]], now: float, budget: int = MAX_EVIDENCE_CHARS
+) -> list[dict[str, Any]]:
+    """The lines worth showing the model, in the order they happened.
+
+    A short meeting asked about on its own goes in whole. Otherwise lines are
+    ranked by the rarer words they share with the question, and each spoken
+    line brings its neighbours, since an answer often sits next to the question.
+    """
+    grouped = [_units(meeting) for meeting in meetings]
+    units = [unit for group in grouped for unit in group]
+    if len(meetings) == 1 and sum(map(_cost, units)) <= budget:
+        return units
+
+    asked = _stems(question)
+    words = [_stems(unit["text"]) for unit in units]
+    titles = {meeting["session_id"]: _stems(meeting["title"]) for meeting in meetings}
+    counts = {word: sum(word in found for found in words) for word in asked}
+    weight = {word: math.log(1 + len(units) / count) for word, count in counts.items() if count}
+    span = question_range(question, now)
+    hinted = {name for name, hints in _SECTION_HINTS.items()
+              if any(word.startswith(hint) for word in asked for hint in hints)}
+    newest = {meeting["session_id"]: index for index, meeting in
+              enumerate(sorted(meetings, key=lambda m: -m["started_at"]))}
+
+    scores: list[float] = []
+    for unit, found in zip(units, words):
+        score = sum(weight.get(word, 0.0) for word in asked & found)
+        score += 1.5 * len(asked & titles[unit["session_id"]])
+        if unit["section"] in hinted:
+            score += 4.0
+        if span and span[0] <= unit["started_at"] < span[1]:
+            # The notes of a named day are worth reading even with no word in common.
+            score += 3.0 if unit["kind"] == "noted" else 0.5
+        scores.append(score)
+    if not any(scores):
+        # Nothing matches, as in "what have we been working on": read the latest notes.
+        scores = [1.0 if unit["kind"] == "noted" else 0.0 for unit in units]
+
+    position = {id(unit): index for index, unit in enumerate(units)}
+    ranked = sorted(
+        (index for index, score in enumerate(scores) if score > 0),
+        key=lambda index: (-scores[index], newest[units[index]["session_id"]], index),
+    )
+    chosen: set[int] = set()
+    used = 0
+    for index in ranked:
+        unit = units[index]
+        wanted = [index]
+        if unit["kind"] == "said":
+            wanted += [
+                near for near in (index - 1, index + 1)
+                if 0 <= near < len(units) and units[near]["kind"] == "said"
+                and units[near]["session_id"] == unit["session_id"]
+            ]
+        for item in wanted:
+            if item not in chosen and used + _cost(units[item]) <= budget:
+                chosen.add(item)
+                used += _cost(units[item])
+    picked = [units[index] for index in chosen]
+    return sorted(picked, key=lambda unit: (unit["started_at"], unit["session_id"], position[id(unit)]))
+
+
+def question_input(question: str, evidence: list[dict[str, Any]], now: float) -> str:
+    lines = [f"Today is {_day(now)}.", ""]
+    current = None
+    for number, unit in enumerate(evidence, 1):
+        if unit["session_id"] != current:
+            current = unit["session_id"]
+            lines += ["", f"Meeting: {unit['title']}, {_day(unit['started_at'])}"]
+        lines.append(_line(unit, number))
+    # The question goes last, so a long list of evidence cannot push it out of mind.
+    lines += ["", f"Question: {' '.join(question.split())}"]
+    return "\n".join(lines)
+
+
+def _day(timestamp: float) -> str:
+    moment = datetime.fromtimestamp(timestamp)
+    return f"{moment:%A, %B} {moment.day}, {moment.year}"
+
+
+def _cited(text: str, evidence: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
+    """The text without its numbers, and the real lines those numbers name."""
+    sources: list[dict[str, Any]] = []
+    for tag in _CITATION.findall(text):
+        for value in re.findall(r"\d+", tag):
+            index = int(value) - 1
+            if not 0 <= index < len(evidence):
+                continue
+            unit = evidence[index]
+            source = {key: unit[key] for key in
+                      ("session_id", "title", "started_at", "seq", "offset_s", "speaker", "quote")}
+            if source not in sources:
+                sources.append(source)
+    return _tidy(_CITATION.sub("", text)), sources[:MAX_SOURCES]
+
+
+def read_answer(raw: str, evidence: list[dict[str, Any]]) -> dict[str, Any]:
+    """Keep the parts of a model's answer that point at something real.
+
+    A point without a real source is dropped. When nothing has one, the answer
+    is "not found", because a confident guess about a meeting is worse.
+    """
+    nothing = {"found": False, "text": "", "sources": [], "points": []}
+    if _NOT_FOUND.match(raw):
+        return nothing
+    lead: list[str] = []
+    points: list[dict[str, Any]] = []
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        bullet = _ANSWER_BULLET.match(line)
+        if not bullet:
+            if not points:
+                lead.append(line.strip().lstrip("#").strip())
+            continue
+        text, sources = _cited(bullet.group(1), evidence)
+        if text and sources:
+            points.append({"text": text, "sources": sources})
+    text, sources = _cited(" ".join(lead), evidence)
+    if not sources and not points:
+        return nothing
+    return {"found": True, "text": text, "sources": sources, "points": points[:MAX_POINTS]}
+
+
+def catch_up_chunks(
+    chunks: list[dict[str, Any]], budget: int = MAX_EVIDENCE_CHARS
+) -> list[dict[str, Any]]:
+    """What was said in the last stretch of a meeting, oldest first."""
+    spoken = sorted(
+        (chunk for chunk in chunks if (chunk.get("text") or "").strip()),
+        key=lambda c: (c["offset_s"], c["seq"]),
+    )
+    if not spoken:
+        return []
+    since = spoken[-1]["offset_s"] + spoken[-1]["duration_s"] - CATCH_UP_SECONDS
+    kept: list[dict[str, Any]] = []
+    used = 0
+    for chunk in reversed(spoken):
+        size = len(chunk["text"]) + 24
+        if chunk["offset_s"] < since or (kept and used + size > budget):
+            break
+        kept.append(chunk)
+        used += size
+    return kept[::-1]
+
+
+def read_catch_up(raw: str, chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The model's lines, each with the spoken chunks it came from."""
+    bullets = [
+        line if _ANSWER_BULLET.match(line) else f"- {line.strip()}"
+        for line in raw.splitlines() if line.strip() and not line.lstrip().startswith("#")
+    ]
+    _, links = link_summary("\n".join(bullets), "", chunks)
+    return [{"text": link["text"], "sources": link["sources"]} for link in links][:MAX_POINTS]

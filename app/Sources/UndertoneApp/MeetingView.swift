@@ -25,10 +25,14 @@ struct MeetingView: View {
     @State private var showsDownload = false
     @State private var downloadFormat = MeetingTranscriptFormat.text
     @State private var downloadExact = false
+    @State private var pageQuestion = ""
+    /// The moment to show once the meeting an answer points at has loaded.
+    @State private var pendingJump: MeetingAnswerSource?
     @FocusState private var searchFocused: Bool
     @FocusState private var titleFocused: Bool
 
     private var meetings: MeetingModel { model.meetings }
+    private var assistant: MeetingAssistant { model.meetings.assistant }
 
     /// The detail column edits the fully loaded session only. A list row holds
     /// shortened previews, so typing against one could truncate real text.
@@ -125,7 +129,7 @@ struct MeetingView: View {
         .onChange(of: meetings.currentSession?.id) { _, _ in syncSelection() }
         .onChange(of: meetings.canLoadSession) { _, _ in syncSelection() }
         .onChange(of: meetings.needsRecovery) { _, _ in syncSelection() }
-        .onChange(of: detailSession?.id) { _, _ in resetPage(); syncDrafts() }
+        .onChange(of: detailSession?.id) { _, _ in resetPage(); syncDrafts(); finishJump() }
         .onChange(of: detailSession?.title) { _, title in
             if !titleFocused, let title { titleDraft = title }
         }
@@ -178,13 +182,16 @@ struct MeetingView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").foregroundStyle(Theme.secondary)
-                TextField("Search your meetings", text: Binding(
+                TextField("Search or ask about any meeting", text: Binding(
                     get: { meetings.searchQuery }, set: { meetings.searchQuery = $0 }))
                     .textFieldStyle(.plain)
                     .font(.system(size: 15))
                     .focused($searchFocused)
+                    .onSubmit { askEverywhere() }
                 if !meetings.searchQuery.isEmpty {
-                    Button { meetings.searchQuery = "" } label: {
+                    Button("Ask") { askEverywhere() }
+                        .buttonStyle(TextButtonStyle())
+                    Button { meetings.searchQuery = ""; assistant.clearAnswer() } label: {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.secondary)
                     }
                     .buttonStyle(.plain)
@@ -197,6 +204,14 @@ struct MeetingView: View {
             .padding(.bottom, 10)
             ThemeDivider()
 
+            HomeAnswer(assistant: assistant, query: meetings.searchQuery,
+                       canOpen: canOpen, open: openSource) { meetingList }
+        }
+    }
+
+    /// Everything under the search box, unless an answer is showing there.
+    private var meetingList: some View {
+        VStack(alignment: .leading, spacing: 0) {
             if meetings.searchQuery.isEmpty, !meetings.openTodos.isEmpty {
                 heading("You said you would").padding(.top, 28)
                 ForEach(meetings.openTodos) { todo in
@@ -312,9 +327,10 @@ struct MeetingView: View {
             notesEditor(placeholder: "Jot anything. Undertone fills in the rest.", minHeight: 190)
                 .padding(.top, 12)
             ThemeDivider().padding(.top, 16)
-            Button(showsLiveWords ? "Hide live words" : "Show live words") { showsLiveWords.toggle() }
-                .buttonStyle(TextButtonStyle(color: Theme.secondary))
-                .padding(.top, 6)
+            LiveTools(assistant: assistant, transcript: meetings.transcript, showsLiveWords: $showsLiveWords) {
+                Task { await assistant.readCatchUp(sessionID: session.id) }
+            }
+            .padding(.top, 6)
             if showsLiveWords {
                 let recent = Array(MeetingTurn.build(meetings.transcript, exact: false).suffix(6))
                 VStack(alignment: .leading, spacing: 10) {
@@ -370,11 +386,18 @@ struct MeetingView: View {
             HStack(spacing: 10) {
                 Text(metaLine(session)).foregroundStyle(Theme.secondary)
                 Spacer()
+                if !(session.summary ?? "").isEmpty {
+                    Button("Write the follow-up") { writeEmail(session) }
+                        .buttonStyle(TextButtonStyle())
+                        .disabled(meetings.state.isBusy)
+                }
                 moreMenu(session)
             }
             .padding(.top, 2)
             tabBar.padding(.top, 14)
             if showsDownload { downloadPanel.padding(.top, 18) }
+            EmailSlot(assistant: assistant) { writeEmail(session) }
+            if editing == .none { askBox(session) }
             switch tab {
             case .notes: notesTab(session)
             case .transcript: transcriptTab
@@ -386,6 +409,77 @@ struct MeetingView: View {
         } message: {
             Text("The filled-in lines are written again from the transcript. What you typed stays as it is.")
         }
+    }
+
+    /// Asks about the meeting on this page only.
+    private func askBox(_ session: MeetingSession) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                Image(systemName: "text.bubble").foregroundStyle(Theme.secondary)
+                TextField("Ask about this meeting", text: $pageQuestion)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 15))
+                    .onSubmit { askHere(session) }
+                if !pageQuestion.isEmpty {
+                    Button("Ask") { askHere(session) }.buttonStyle(TextButtonStyle())
+                }
+            }
+            .frame(minHeight: 44)
+            .disabled(turns.isEmpty && (session.summary ?? "").isEmpty)
+            PageAnswer(assistant: assistant, sessionID: session.id, canOpen: canOpen, open: openSource) {
+                pageQuestion = ""
+                assistant.clearAnswer()
+            }
+        }
+        .padding(.top, 10)
+    }
+
+    private func askHere(_ session: MeetingSession) {
+        let question = pageQuestion
+        Task {
+            await meetings.settleEdits()
+            await assistant.ask(question, sessionID: session.id)
+        }
+    }
+
+    private func askEverywhere() {
+        let question = meetings.searchQuery
+        Task {
+            await meetings.settleEdits()
+            await assistant.ask(question)
+        }
+    }
+
+    private func writeEmail(_ session: MeetingSession) {
+        Task {
+            await meetings.settleEdits()
+            await assistant.writeEmail(sessionID: session.id)
+        }
+    }
+
+    private func canOpen(_ source: MeetingAnswerSource) -> Bool {
+        source.sessionID == detailSession?.id || meetings.canLoadSession
+    }
+
+    /// Goes to the moment an answer came from, in whichever meeting that was.
+    private func openSource(_ source: MeetingAnswerSource) {
+        pendingJump = source
+        if source.sessionID == detailSession?.id { finishJump() } else { open(source.sessionID) }
+    }
+
+    /// Runs again when a meeting finishes loading, because opening one resets the page.
+    private func finishJump() {
+        guard let source = pendingJump, source.sessionID == detailSession?.id else { return }
+        pendingJump = nil
+        guard let seq = source.seq else { tab = .notes; return }
+        showInTranscript(seq)
+    }
+
+    private func showInTranscript(_ seq: Int) {
+        transcriptQuery = ""
+        tab = .transcript
+        scrollToChunk = nil
+        DispatchQueue.main.async { scrollToChunk = seq }
     }
 
     private var backButton: some View {
@@ -561,13 +655,7 @@ struct MeetingView: View {
                     }
                     HStack(spacing: 20) {
                         playButton(id: "line-\(id)", chunks: chunks)
-                        Button("See it in the transcript") {
-                            transcriptQuery = ""
-                            tab = .transcript
-                            scrollToChunk = nil
-                            let target = chunks[0].seq
-                            DispatchQueue.main.async { scrollToChunk = target }
-                        }
+                        Button("See it in the transcript") { showInTranscript(chunks[0].seq) }
                         .buttonStyle(TextButtonStyle())
                     }
                     playerProblem
@@ -811,6 +899,7 @@ struct MeetingView: View {
         commitTitle()
         meetings.flushEdits()
         resetPage()
+        pendingJump = nil
         selectedSessionID = nil
         Task { await meetings.loadSessions() }
     }
@@ -827,6 +916,8 @@ struct MeetingView: View {
     private func resetPage() {
         player.stop()
         meetings.clearDownload()
+        assistant.clearPage()
+        pageQuestion = ""
         tab = .notes
         editing = .none
         onlyMine = false
@@ -891,18 +982,28 @@ struct MeetingView: View {
         summaryDraft = session.summary ?? ""
     }
 
-    /// Preview only: `--meeting live|notes|source|transcript|download` opens
-    /// one page, so each can be captured in light and dark.
+    /// Preview only: `--meeting` with live, catchup, notes, source,
+    /// transcript, download, ask, email or answer opens one page, so each can be captured in light and dark.
     private func showPreviewPage() {
         let arguments = ProcessInfo.processInfo.arguments
         guard let index = arguments.firstIndex(of: "--meeting"), arguments.indices.contains(index + 1) else { return }
         let page = arguments[index + 1]
-        open(page == "live" ? "preview-sprint-plan" : "preview-quarterly")
+        if page == "answer" {
+            meetings.searchQuery = "What is Northwind waiting on?"
+            askEverywhere()
+            return
+        }
+        open(["live", "catchup"].contains(page) ? "preview-sprint-plan" : "preview-quarterly")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             switch page {
             case "source": openLine = "0-0"
             case "transcript": tab = .transcript
             case "download": showsDownload = true
+            case "catchup": Task { await assistant.readCatchUp(sessionID: "preview-sprint-plan") }
+            case "email": Task { await assistant.writeEmail(sessionID: "preview-quarterly") }
+            case "ask":
+                pageQuestion = "What did I promise Priya?"
+                Task { await assistant.ask(pageQuestion, sessionID: "preview-quarterly") }
             default: break
             }
         }
@@ -924,5 +1025,81 @@ struct MeetingView: View {
         let minutes = Int((endedAt - session.startedAt) / 60)
         if minutes < 1 { return "Under a minute" }
         return minutes < 60 ? "\(minutes) min" : "\(minutes / 60) h \(minutes % 60) min"
+    }
+}
+
+// These small views watch the assistant themselves. The page watches the app
+// model, which does not change when an answer arrives.
+
+/// The answer in place of the list while its question is still in the box.
+private struct HomeAnswer<Meetings: View>: View {
+    @ObservedObject var assistant: MeetingAssistant
+    let query: String
+    let canOpen: (MeetingAnswerSource) -> Bool
+    let open: (MeetingAnswerSource) -> Void
+    @ViewBuilder let list: Meetings
+
+    var body: some View {
+        if MeetingAssistant.showsAnswer(assistant.answer, question: assistant.question, query: query,
+                                        askedSessionID: assistant.askedSessionID) {
+            MeetingAnswerView(assistant: assistant, sessionID: nil, canOpen: canOpen, open: open)
+                .padding(.top, 28)
+        } else {
+            list
+        }
+    }
+}
+
+private struct PageAnswer: View {
+    @ObservedObject var assistant: MeetingAssistant
+    let sessionID: String
+    let canOpen: (MeetingAnswerSource) -> Bool
+    let open: (MeetingAnswerSource) -> Void
+    let close: () -> Void
+
+    var body: some View {
+        if assistant.answer != .idle, assistant.askedSessionID == sessionID {
+            HStack(alignment: .top, spacing: 14) {
+                MeetingAnswerView(assistant: assistant, sessionID: sessionID, canOpen: canOpen, open: open)
+                Button("Close", action: close).buttonStyle(TextButtonStyle(color: Theme.secondary))
+            }
+            .padding(.horizontal, 20).padding(.vertical, 14)
+            .background(Theme.fill, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .padding(.bottom, 8)
+        }
+    }
+}
+
+private struct EmailSlot: View {
+    @ObservedObject var assistant: MeetingAssistant
+    let retry: () -> Void
+
+    var body: some View {
+        if assistant.email != .idle {
+            MeetingEmailPanel(assistant: assistant, retry: retry).padding(.top, 18)
+        }
+    }
+}
+
+private struct LiveTools: View {
+    @ObservedObject var assistant: MeetingAssistant
+    let transcript: [MeetingChunkRecord]
+    @Binding var showsLiveWords: Bool
+    let catchUp: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 20) {
+                Button(showsLiveWords ? "Hide live words" : "Show live words") { showsLiveWords.toggle() }
+                    .buttonStyle(TextButtonStyle(color: Theme.secondary))
+                Spacer()
+                Button("Catch me up", action: catchUp)
+                    .buttonStyle(TextButtonStyle())
+                    .disabled(assistant.catchUp == .working || !transcript.contains { !($0.text ?? "").isEmpty })
+            }
+            if assistant.catchUp != .idle {
+                MeetingCatchUpPanel(assistant: assistant, transcript: transcript, retry: catchUp)
+            }
+        }
     }
 }

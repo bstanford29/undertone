@@ -122,6 +122,42 @@ enum PreviewFixtures {
         MeetingNoteLink(section: "Action items", text: "You send v4 to Priya on Tuesday.", note: nil, sources: [1]),
     ]
 
+    private static func answerSource(_ title: String, _ session: String, daysAgo: Double, seq: Int, at offset: Double,
+                                     _ speaker: MeetingSpeaker, _ quote: String) -> MeetingAnswerSource {
+        MeetingAnswerSource(sessionID: session, title: title, startedAt: now - daysAgo * 86_400, seq: seq,
+                            offsetS: offset, speaker: speaker, quote: quote)
+    }
+
+    static let meetingAnswer = MeetingAnswer(
+        found: true, text: "The roadmap, and names for two fields in the intake form.", sources: [],
+        points: [
+            MeetingAnswerPoint(text: "Northwind needs the roadmap before their next review.", sources: [
+                answerSource("Quarterly planning", "preview-quarterly", daysAgo: 3, seq: 2, at: 20, .others,
+                             "Please do. Northwind needs the roadmap before their next review.")]),
+            MeetingAnswerPoint(text: "Two fields in the intake form still have no name.", sources: [
+                answerSource("Quarterly planning", "preview-quarterly", daysAgo: 3, seq: 4, at: 42, .me,
+                             "Two fields in the intake form still have no name.")]),
+        ], searched: 4)
+
+    static let oneMeetingAnswer = MeetingAnswer(
+        found: true, text: "You said you would send v4 to Priya on Tuesday, before the next call.", sources: [
+            answerSource("Quarterly planning", "preview-quarterly", daysAgo: 3, seq: 1, at: 10, .me,
+                         "Good. I will send v4 to Priya on Tuesday, before the next call.")],
+        points: [], searched: 1)
+
+    static let meetingCatchUp = MeetingCatchUp(lines: [
+        .init(text: "They will make the changes at the end, once the latest version is confirmed.", sources: [0]),
+        .init(text: "You agreed to send v4 before the next call.", sources: [1]),
+    ], fromS: 0)
+
+    static let meetingEmail = MeetingEmailDraft(subject: "Follow-up: Quarterly planning", body: """
+    Hi all,
+
+    The v4 sprint plan is final and replaces the v3 diagram. We will keep the old diagram available for one more week.
+
+    I will send v4 to Priya on Tuesday. Two fields in the intake form still need names. Who can pick those?
+    """)
+
     static let openTodos = [
         MeetingTodo(text: "You send v4 to Priya on Tuesday.", done: false, mine: true,
                     sessionID: "preview-quarterly", title: "Quarterly planning", startedAt: now - 3 * 86_400),
