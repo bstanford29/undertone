@@ -380,7 +380,11 @@ final class MeetingModel: ObservableObject {
     }
 
     func loadSessions() async {
-        guard !previewMode else { sessions = PreviewFixtures.meetingSessions; return }
+        guard !previewMode else {
+            sessions = PreviewFixtures.meetingSessions
+            await loadOpenTodos()
+            return
+        }
         do {
             let response = try await engine.request(op: "meeting.list", fields: ["limit": .number(100)])
             sessions = response.sessions ?? []
