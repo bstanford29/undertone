@@ -92,11 +92,29 @@ class ReviewTests(unittest.TestCase):
                 self.assertFalse(review._is_filler_shape(phrase))
         self.assertTrue(review._is_filler_shape("basically"))
 
+    def test_an_everyday_filler_needs_more_rows_and_a_smaller_share(self):
+        pair = ("it was like really slow today", "It was like really slow today.", "It was really slow today.")
+        keeps = ["I like the old layout better."] * 9
+        [item] = review.find_fillers([pair] * 5, [pair[1]] * 5 + keeps)
+        self.assertEqual((item.before, item.kind, item.seen), ("like", "like", 5))
+        self.assertEqual(review.find_fillers([pair] * 4, [pair[1]] * 4), [])
+        self.assertEqual(review.find_fillers([pair] * 5, [pair[1]] * 5 + keeps * 2), [])
+
+    def test_an_opening_so_is_counted_only_where_it_opens(self):
+        pair = ("so the report is late", "So the report is late.", "The report is late.")
+        inside = ["It failed, so I ran it again."] * 40
+        [item] = review.find_fillers([pair] * 5, [pair[1]] * 5 + inside)
+        self.assertEqual((item.before, item.kind), ("so", "opening_so"))
+        prompt = cleanup._prompt_for({}, review.with_profile(dict(config.DEFAULTS), [item]), None)
+        self.assertIn('"so" at the start of a sentence', prompt)
+
     def test_examples_come_from_changes_of_mind_the_everyday_model_missed(self):
-        raw = "Put it in the sidebar. Actually, let's put it in the top bar"
+        raw = "Put it in the sidebar. No wait, let's put it in the top bar"
         better = "Let's put it in the top bar."
         self.assertEqual([item.type for item in review.find_examples([(raw, raw, better)])], ["example"])
         self.assertEqual(review.find_examples([(raw, better, better)]), [])
+        trimmed = "We can put it in the sidebar over there if the team likes that"
+        self.assertEqual(review.find_examples([(trimmed, trimmed, "We can put it in the sidebar if the team likes that.")]), [])
 
     def test_a_near_miss_of_a_known_name_is_suggested_once(self):
         dictionary.add_term("Velora")

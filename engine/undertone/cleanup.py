@@ -462,7 +462,10 @@ def mentions_context_correction(text: str, dictionary: dict[str, Any] | None) ->
 def _profile_prompt(config: dict[str, Any], kept: frozenset[str]) -> str:
     """What the nightly review learned about this speaker (``review.with_profile``)."""
     items = [item for item in config.get("speech_profile") or [] if item[3] not in kept]
-    fillers = [f'"{before}"' for kind, before, _after, _spoken in items if kind == "filler"]
+    fillers = [
+        f'"{before}"' + (" at the start of a sentence" if spoken == "opening_so" else "")
+        for kind, before, _after, spoken in items if kind == "filler"
+    ]
     examples = [f"Input: {before}\nOutput: {after}" for kind, before, after, _spoken in items if kind == "example"]
     text = ""
     if fillers:

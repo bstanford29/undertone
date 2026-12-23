@@ -28,7 +28,9 @@ from .judge import judge
 
 logger = logging.getLogger("undertone.review")
 
-STUDY_ROWS = 80
+# About four seconds a dictation, so a review takes a quarter of an hour. Fewer
+# rows hold too few examples of any one habit.
+STUDY_ROWS = 240
 TEST_ROWS = 40
 MIN_NEW_ROWS = 20
 MIN_ROW_WORDS = 7
@@ -40,6 +42,12 @@ IDLE_SECONDS = 15 * 60
 # it from several dictations, and nearly every time it came up.
 MIN_PHRASE_ROWS = 3
 MIN_PHRASE_SHARE = 0.7
+# "Like" and the other everyday fillers also carry meaning, so nobody drops
+# them most of the time. They need more dictations and a smaller share. The
+# prompt still says to keep them when they mean something, and the test decides.
+KNOWN_FILLER_KINDS = frozenset({"like", "you_know", "opening_so", "trailing"})
+MIN_KNOWN_ROWS = 5
+MIN_KNOWN_SHARE = 0.3
 MAX_PHRASE_WORDS = 4
 MAX_PHRASES = 12
 MAX_EXAMPLES = 4
@@ -189,7 +197,7 @@ def undo(item_id: int) -> dict[str, Any]:
 # ----- studying ----------------------------------------------------------------
 
 
-def _rows(after_id: int = 0, limit: int = STUDY_ROWS * 3) -> list[tuple[int, str, str]]:
+def _rows(after_id: int = 0, limit: int = STUDY_ROWS * 3 // 2) -> list[tuple[int, str, str]]:
     """Recent dictations, newest first, without repeats of the same words."""
     with _connect() as db:
         rows = db.execute(
@@ -252,21 +260,25 @@ def _studied_pairs(
 
 def find_fillers(pairs: list[tuple[str, str, str]], everyday_texts: list[str]) -> list[Item]:
     """Phrases the larger model keeps dropping and the everyday model keeps leaving in."""
-    dropped: dict[str, set[int]] = defaultdict(set)
-    kinds: dict[str, str] = {}
+    dropped: dict[tuple[str, str], set[int]] = defaultdict(set)
     for index, (_raw, everyday, better) in enumerate(pairs):
         for segment in removed.segments(everyday, better):
             phrase = _plain(segment["text"])
             if segment["kind"] in (None, "um_uh", "repeats") or not phrase or not _is_filler_shape(phrase):
                 continue
-            dropped[phrase].add(index)
-            kinds[phrase] = segment["kind"]
+            dropped[phrase, segment["kind"]].add(index)
     texts = [f" {_plain(text)} " for text in everyday_texts]
     found = []
-    for phrase, where in dropped.items():
-        heard = sum(f" {phrase} " in text for text in texts)
-        if len(where) >= MIN_PHRASE_ROWS and len(where) >= heard * MIN_PHRASE_SHARE:
-            found.append(Item("filler", phrase, "", kinds[phrase], len(where)))
+    for (phrase, kind), where in dropped.items():
+        if kind == "opening_so":
+            # "So" inside a sentence is another word. Count it only where it opens one.
+            heard = sum(re.search(r"(?:^|[.?!]\s+)so\b", text.casefold()) is not None for text in everyday_texts)
+        else:
+            heard = sum(f" {phrase} " in text for text in texts)
+        known = kind in KNOWN_FILLER_KINDS
+        rows, share = (MIN_KNOWN_ROWS, MIN_KNOWN_SHARE) if known else (MIN_PHRASE_ROWS, MIN_PHRASE_SHARE)
+        if len(where) >= rows and len(where) >= heard * share:
+            found.append(Item("filler", phrase, "", kind, len(where)))
     return sorted(found, key=lambda item: (-item.seen, item.before))
 
 
@@ -276,6 +288,10 @@ def find_examples(pairs: list[tuple[str, str, str]]) -> list[Item]:
     found = []
     for raw, everyday, better in pairs:
         if not low <= len(raw.split()) <= high or not dictionary._prompt_safe(raw + better):
+            continue
+        # Any dropped run of two words is labelled a change of mind. Only one
+        # said out loud ("no wait") shows how this speaker does it.
+        if not cleanup.mentions_correction(raw):
             continue
         # What the everyday model left in is what the example has to teach.
         if any(segment["kind"] == "changed_mind" for segment in removed.segments(everyday, better)):
