@@ -124,6 +124,10 @@ idempotent, while a mismatch is rejected.
 {"id":29,"op":"meeting.ask","question":"When does the launch move to?","session_id":"<session_id>"}
 {"id":30,"op":"meeting.catchup","session_id":"<session_id>"}
 {"id":31,"op":"meeting.followup","session_id":"<session_id>"}
+{"id":32,"op":"meeting.voices_status"}
+{"id":33,"op":"meeting.voices_install"}
+{"id":34,"op":"meeting.voices","session_id":"<session_id>"}
+{"id":35,"op":"meeting.name_voice","session_id":"<session_id>","voice":1,"name":"Priya"}
 ```
 
 `meeting.start` returns a `session` object containing `session_id`, timestamps,
@@ -164,6 +168,22 @@ during the meeting and returns no lines when nothing has been said.
 It leaves out what the person typed for themselves, stores nothing and sends
 nothing. All three run the high local model, change nothing, and do not hold up
 the meeting being recorded.
+
+`meeting.voices` tells the other people in a finished meeting apart and returns
+the `session`. Each `others` chunk from `meeting.get` then has `voices`: parts in
+order with `voice` (counted from 1), `start` and `end` in seconds from the start
+of the chunk, `text` and `clean_text`. The parts hold every word of the chunk
+once. A chunk whose voice was not clear, or a meeting that was never looked at,
+has an empty list. `meeting.name_voice` names one voice; an empty name takes the
+name away. `session.voice_names` maps voice numbers to names. Exports, answers
+and new notes use the names. Running `meeting.voices` again clears them.
+
+This runs on the Mac with two open models (pyannote segmentation 3.0, MIT, and
+3D-Speaker CAM++, Apache 2.0), through sherpa-onnx in a process of its own.
+`meeting.voices_status` returns `available` (the library is there) and
+`installed` (the models are there). `meeting.voices_install` downloads the
+models once, about 37 MB, and checks them against a fixed fingerprint. It sends
+nothing about any meeting.
 
 Set `obsidian_vault_path` explicitly through `config.update` before exporting:
 
