@@ -66,7 +66,7 @@ extension InsertionController: CorrectionFieldReading {
     /// assistive app asks for one with this attribute. It takes them about two
     /// seconds. It is asked for only after the text was typed, and only while
     /// the watch lasts, so it never changes how a dictation is inserted.
-    private static let manualAccessibility = "AXManualAccessibility" as CFString
+    private static let manualAccessibility = "AXManualAccessibility"
 
     @MainActor func beginReading(_ target: TargetSnapshot) {
         endReading()
@@ -76,14 +76,14 @@ extension InsertionController: CorrectionFieldReading {
               app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
         let application = AXUIElementCreateApplication(app.processIdentifier)
         _ = AXUIElementSetMessagingTimeout(application, 0.25)
-        guard AXUIElementSetAttributeValue(application, Self.manualAccessibility, kCFBooleanTrue) == .success else { return }
+        guard AXUIElementSetAttributeValue(application, Self.manualAccessibility as CFString, kCFBooleanTrue) == .success else { return }
         appReadForCorrections = application
     }
 
     @MainActor func endReading() {
         guard let application = appReadForCorrections else { return }
         appReadForCorrections = nil
-        _ = AXUIElementSetAttributeValue(application, Self.manualAccessibility, kCFBooleanFalse)
+        _ = AXUIElementSetAttributeValue(application, Self.manualAccessibility as CFString, kCFBooleanFalse)
     }
 
     @MainActor func correctionAnchor(for target: TargetSnapshot) -> CorrectionFieldAnchor? {
