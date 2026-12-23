@@ -251,9 +251,7 @@ final class RibbonContentTests: XCTestCase {
         XCTAssertEqual(spec?.pieces, [.spinner, .text("Release fn to insert")])
     }
 
-    func testInsertedShowsTheReadingAndUndoOnlyWhenThereIsSomethingToUndo() {
-        XCTAssertEqual(ribbon(.inserted(totalMS: 742.4)) { $0.canUndo = true }?.pieces,
-                       [.glyph(.check), .mono("<1 s", reserve: "<1 s"), .button(.undo)])
+    func testInsertedShowsTheReadingAndNoButton() {
         XCTAssertEqual(ribbon(.inserted(totalMS: 742.4))?.pieces,
                        [.glyph(.check), .mono("<1 s", reserve: "<1 s")])
         XCTAssertEqual(ribbon(.inserted(totalMS: 2400))?.pieces,
@@ -340,10 +338,9 @@ final class RibbonContentTests: XCTestCase {
     }
 
     func testTheButtonsReuseTheExistingShortcuts() {
-        XCTAssertEqual(RibbonAction.undo.shortcut, "⌥⇧Z")
         XCTAssertEqual(RibbonAction.insertAgain.shortcut, "⌥⇧V")
         XCTAssertTrue(RibbonAction.insertAgain.isSolid)
-        XCTAssertFalse(RibbonAction.undo.isSolid)
+        XCTAssertFalse(RibbonAction.why.isSolid)
     }
 }
 
@@ -363,12 +360,12 @@ final class RibbonGeometryTests: XCTestCase {
 
     func testARibbonEndingInAChipOrButtonTucksItIn() {
         XCTAssertEqual(RibbonSpec([.waveform, .commandChip]).trailingPadding, 6)
-        XCTAssertEqual(RibbonSpec([.glyph(.check), .button(.undo)]).trailingPadding, 6)
+        XCTAssertEqual(RibbonSpec([.glyph(.check), .button(.why)]).trailingPadding, 6)
         XCTAssertEqual(RibbonSpec([.spinner, .text("Cleaning")]).trailingPadding, 14)
     }
 
     func testPieceFramesRunLeftToRightWithTenPointGaps() {
-        let spec = RibbonSpec([.glyph(.check), .mono("742 ms", reserve: "742 ms"), .button(.undo)])
+        let spec = RibbonSpec([.glyph(.check), .mono("742 ms", reserve: "742 ms"), .button(.why)])
         let frames = spec.pieceFrames
         XCTAssertEqual(frames[0].minX, 14)
         for index in 1..<frames.count {
@@ -380,9 +377,9 @@ final class RibbonGeometryTests: XCTestCase {
     }
 
     func testAClickOnTheButtonFindsItAndAClickBesideItDoesNot() {
-        let spec = RibbonSpec([.glyph(.check), .mono("742 ms", reserve: "742 ms"), .button(.undo)])
+        let spec = RibbonSpec([.glyph(.check), .mono("742 ms", reserve: "742 ms"), .button(.why)])
         let button = spec.pieceFrames[2]
-        XCTAssertEqual(spec.action(at: CGPoint(x: button.midX, y: button.midY)), .undo)
+        XCTAssertEqual(spec.action(at: CGPoint(x: button.midX, y: button.midY)), .why)
         XCTAssertNil(spec.action(at: CGPoint(x: spec.pieceFrames[0].midX, y: 18)))
     }
 
@@ -1604,9 +1601,13 @@ final class MeetingWaveformPillTests: XCTestCase {
         model.meetings.setSyntheticStateForTesting(.starting)
         await drainMain()
         XCTAssertFalse(panel.isHoverOpenForTesting)
+        var tucks: [Bool] = []
+        let watching = panel.onTuckForTesting { tucks.append($0) }
         startRecording(model, sessionID: "live")
         await drainMain()
         XCTAssertTrue(panel.isHoverOpenForTesting)
+        XCTAssertFalse(tucks.contains(true), "The pill must not dim as recording begins")
+        watching.cancel()
         panel.simulateDockEscapeForTesting()
         await drainMain()
         XCTAssertFalse(panel.isHoverOpenForTesting)
@@ -1617,6 +1618,31 @@ final class MeetingWaveformPillTests: XCTestCase {
         point(panel, at: CGPoint(x: frame.midX, y: frame.midY))
         panel.fireOpenTimerForTesting()
         XCTAssertTrue(panel.isHoverOpenForTesting)
+    }
+
+    func testTheRecordingPillShowsOnlyUnderThePointer() async throws {
+        let clock = ManualPillClock()
+        let model = makeModel(clock: clock)
+        defer { tearDown(model, clock) }
+        startRecording(model, sessionID: "live")
+        let panel = await makePanel(model, edge: .right)
+        XCTAssertTrue(panel.isTuckedForTesting)
+        XCTAssertNotNil(ribbonShown(panel, model), "It stays in place for the pointer and VoiceOver")
+
+        let frame = panel.panelFrameForTesting
+        point(panel, at: CGPoint(x: frame.midX, y: frame.midY))
+        panel.fireOpenTimerForTesting()
+        XCTAssertFalse(panel.isTuckedForTesting)
+
+        point(panel, at: .zero)
+        panel.fireCloseTimerForTesting()
+        await drainMain()
+        XCTAssertTrue(panel.isTuckedForTesting)
+        XCTAssertEqual(model.meetings.state, .recording)
+
+        model.pillState = .meetingError("Meeting audio needs retry")
+        await drainMain()
+        XCTAssertFalse(panel.isTuckedForTesting, "A problem is always in view")
     }
 
     func testMeetingPositionClampsInsideSmallerDisplayWithNegativeOrigin() {
