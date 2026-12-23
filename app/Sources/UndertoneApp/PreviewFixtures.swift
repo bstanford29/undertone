@@ -73,8 +73,12 @@ enum PreviewFixtures {
 
     static let suggestions = [
         LearnedSuggestion(id: 1, produced: "Quinn", replacement: "Qwen", rowID: 312,
-                          appBundleID: "com.openai.codex", createdAt: now - 90, reason: "capitalized")
+                          appBundleID: "com.openai.codex", createdAt: now - 90, reason: "capitalized"),
+        LearnedSuggestion(id: 2, produced: "Valora", replacement: "Velora", rowID: 298,
+                          appBundleID: "com.apple.mail", createdAt: now - 20_000, reason: "review"),
     ]
+    static let reviewedDictation = "Morning. Can you ask Valora if the roadmap is ready before the Northwind call? Thanks."
+    static let lastReview = SpeechReview(finishedAt: now - 86_400, outcome: "found", studied: 46, found: 1)
 
     static let meetingTranscript = [
         MeetingChunkRecord(seq: 0, offsetS: 0, durationS: 10, speaker: .others,

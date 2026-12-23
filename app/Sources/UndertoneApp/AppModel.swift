@@ -144,6 +144,7 @@ final class AppModel: ObservableObject {
     /// Medium and High tidy brain dumps: false starts, repeats, and spoken
     /// corrections. The engine keeps the raw transcript in History.
     @Published var tidySpeech = TidySpeechSetting.defaultValue
+    @Published var nightlyReview = NightlyReviewSetting.defaultValue
     @Published private(set) var pendingLearningActionID: Int?
     @Published private(set) var pendingLearningTerm: String?
     @Published private(set) var permissionSnapshot = PermissionSnapshot.current()
@@ -504,6 +505,7 @@ final class AppModel: ObservableObject {
             if case .bool(let value) = config["whisper_mode"] { whisperMode = value }
             learnFromCorrections = CorrectionLearningSetting.value(from: config)
             tidySpeech = TidySpeechSetting.value(from: config)
+            nightlyReview = NightlyReviewSetting.value(from: config)
             if case .bool(let value) = config["pill_persistent"] { pillPersistent = value }
             if case .string(let value) = config["pill_edge"], let edge = PillEdge(rawValue: value) { pillEdge = edge }
             if case .number(let value) = config["pill_offset"] { pillOffset = value }
@@ -2493,6 +2495,7 @@ final class AppModel: ObservableObject {
             }
             learnFromCorrections = CorrectionLearningSetting.value(from: config)
             tidySpeech = TidySpeechSetting.value(from: config)
+            nightlyReview = NightlyReviewSetting.value(from: config)
         }
         await refreshStatus()
         if lastRow == nil, let latest = try? await engine.request(op: "history.last") { lastRow = latest.row }
