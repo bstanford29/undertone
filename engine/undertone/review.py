@@ -29,7 +29,9 @@ from . import cleanup, config as settings, dictionary, history, learning
 
 logger = logging.getLogger("undertone.review")
 
-STUDY_ROWS = 240
+# At one or two seconds a dictation this takes about ten minutes. New dictations
+# come first, then older ones, until the whole history has been read.
+STUDY_ROWS = 400
 MIN_NEW_ROWS = 20
 MIN_ROW_WORDS = 4
 MAX_ROW_WORDS = 160
@@ -62,6 +64,7 @@ _SCHEMA = """CREATE TABLE IF NOT EXISTS speech_reviews (
     started_at REAL NOT NULL,
     finished_at REAL,
     outcome TEXT NOT NULL,
+    first_row_id INTEGER NOT NULL DEFAULT 0,
     last_row_id INTEGER NOT NULL DEFAULT 0,
     studied INTEGER NOT NULL DEFAULT 0,
     found INTEGER NOT NULL DEFAULT 0
@@ -114,16 +117,27 @@ def learned() -> dict[str, Any]:
 # ----- reading the history -----------------------------------------------------
 
 
-def _rows(after_id: int = 0) -> list[Row]:
-    """Dictations after ``after_id``, newest first, without repeats of the same words."""
+def _rows() -> list[Row]:
+    """The dictations worth reading, newest first, without repeats of the same words."""
     with _connect() as db:
         rows = db.execute(
             "SELECT MAX(id), raw_text, COALESCE(app_bundle_id, '') FROM dictations "
             "WHERE kind = 'dictation' AND raw_text IS NOT NULL AND app_bundle_id != '' "
-            "GROUP BY raw_text HAVING MAX(id) > ? ORDER BY 1 DESC",
-            (after_id,),
+            "GROUP BY raw_text ORDER BY 1 DESC"
         ).fetchall()
     return [row for row in rows if MIN_ROW_WORDS <= len(row[1].split()) <= MAX_ROW_WORDS]
+
+
+def _unread(rows: list[Row]) -> tuple[list[Row], tuple[int, int]]:
+    """``rows`` no finished review has read yet, newest first, and the span of ids already read."""
+    with _connect() as db:
+        first, last = db.execute(
+            "SELECT MIN(first_row_id), MAX(last_row_id) FROM speech_reviews "
+            "WHERE outcome IN ('found', 'nothing_new') AND last_row_id > 0"
+        ).fetchone()
+    if last is None:
+        return rows, (0, 0)
+    return [row for row in rows if not first <= row[0] <= last], (first, last)
 
 
 def _plain(text: str) -> str:
@@ -211,12 +225,11 @@ def run(check: Callable[[], None] = lambda: None) -> dict[str, Any]:
     config = settings.load_config()
     if not cleanup.local_ollama_url(config["ollama_url"]):
         raise ValueError("Ollama must use localhost")
-    with _connect() as db:
-        after = db.execute(
-            "SELECT MAX(last_row_id) FROM speech_reviews WHERE outcome IN ('found', 'nothing_new')"
-        ).fetchone()[0] or 0
     everything = _rows()
-    study = [row for row in everything if row[0] > after][:STUDY_ROWS]
+    unread, (first, last) = _unread(everything)
+    new = [row for row in unread if row[0] > last]
+    # A long gap is read oldest first, so the span already read never skips a row.
+    study = new[-STUDY_ROWS:] if last and len(new) >= STUDY_ROWS else unread[:STUDY_ROWS]
     data = dictionary.load_dictionary()
     names = known_names(everything, data["terms"])
     fixed = {str(heard).casefold() for bucket in ("corrections", "context_corrections") for heard in data[bucket]}
@@ -248,7 +261,8 @@ def run(check: Callable[[], None] = lambda: None) -> dict[str, Any]:
             found += learning.propose(heard, meant, row_id, app, reason="review") is not None
     return {
         "outcome": "found" if found else "nothing_new",
-        "last_row_id": max((row[0] for row in study), default=after), "studied": len(study), "found": found,
+        "first_row_id": min([row[0] for row in study] + ([first] if last else []), default=0),
+        "last_row_id": max([row[0] for row in study] + [last]), "studied": len(study), "found": found,
     }
 
 
@@ -276,14 +290,14 @@ def due(now: float | None = None) -> bool:
     now = time.time() if now is None else now
     with _connect() as db:
         last = db.execute(
-            "SELECT finished_at, last_row_id FROM speech_reviews "
+            "SELECT finished_at FROM speech_reviews "
             "WHERE finished_at IS NOT NULL AND outcome NOT IN ('interrupted', 'error') ORDER BY id DESC LIMIT 1"
-        ).fetchone() or (0.0, 0)
+        ).fetchone() or (0.0,)
         tried = db.execute("SELECT MAX(started_at) FROM speech_reviews").fetchone()[0] or 0.0
     # An interrupted or failed try waits an hour, not a day.
     if now - last[0] < REVIEW_EVERY_SECONDS or now - tried < 3600:
         return False
-    return len(_rows(last[1])) >= MIN_NEW_ROWS
+    return len(_unread(_rows())[0]) >= MIN_NEW_ROWS
 
 
 class Reviewer:
@@ -335,7 +349,7 @@ class Reviewer:
             except Exception as exc:
                 logger.warning("speech review failed (%s)", type(exc).__name__)
                 result = {"outcome": "error"}
-            columns = ("outcome", "last_row_id", "studied", "found")
+            columns = ("outcome", "first_row_id", "last_row_id", "studied", "found")
             with _connect() as db:
                 db.execute(
                     "UPDATE speech_reviews SET finished_at = ?, " + ", ".join(f"{name} = ?" for name in columns)

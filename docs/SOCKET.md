@@ -254,7 +254,7 @@ The response is `{"id":13,"deleted":1}`. There is no automatic history deletion 
 {"id":31,"op":"review.now"}
 ```
 
-Once a day, when the Mac is plugged in and has been idle for 15 minutes, a larger local model reads new dictations (`engine/undertone/review.py`) and looks for misheard names and terms. It stops as soon as someone dictates, records a meeting, or asks about one. `nightly_review` in the config turns it off.
+Once a day, when the Mac is plugged in and has been idle for 15 minutes, a larger local model reads new dictations (`engine/undertone/review.py`) and looks for misheard names and terms. Older dictations follow, up to 400 a night, until all have been read. It stops as soon as someone dictates, records a meeting, or asks about one. `nightly_review` in the config turns it off.
 
 The review changes nothing by itself. What it finds appears in `learned.list` with the reason `review` and waits for `learned.add`, `learned.ignore` or `learned.never_ask`. A fix the user ignored is not suggested by a review again.
 

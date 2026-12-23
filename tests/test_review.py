@@ -131,12 +131,37 @@ class ReviewTests(unittest.TestCase):
             reviewer.run_once(asked=True)
         self.assertEqual(review.learned()["last_review"]["studied"], 1)
 
+    def test_a_long_gap_is_read_without_skipping_any(self):
+        self.fill()
+        reviewer = review.Reviewer(lambda: False)
+        with patch.object(cleanup, "_call_ollama", side_effect=self.fake_model), patch.object(review, "STUDY_ROWS", 10):
+            reviewer.run_once(asked=True)
+            self.fill(30)
+            for _ in range(5):
+                reviewer.run_once(asked=True)
+        read = {raw for system, raw, _, _ in self.calls if system != review.CONFIRM_PROMPT}
+        self.assertEqual(len(read), 60)
+
+    def test_older_dictations_are_read_on_later_nights(self):
+        self.fill()
+        reviewer = review.Reviewer(lambda: False)
+        studied = []
+        with patch.object(cleanup, "_call_ollama", side_effect=self.fake_model), patch.object(review, "STUDY_ROWS", 20):
+            for number in range(4):
+                reviewer.run_once(asked=True)
+                studied.append(review.learned()["last_review"]["studied"])
+                if number == 0:
+                    self.add("One more note for the Valora team")
+        self.assertEqual(studied, [20, 11, 0, 0])
+        read = [raw for system, raw, _, _ in self.calls if system != review.CONFIRM_PROMPT]
+        self.assertEqual(len(read), len(set(read)))
+
     def test_due_needs_new_dictations_and_a_day(self):
         self.assertFalse(review.due())
         self.fill()
         self.assertTrue(review.due())
         reviewer = review.Reviewer(lambda: False, power=lambda: True, idle=lambda: 9999)
-        with patch.object(review, "run", return_value={"outcome": "found", "last_row_id": 30}):
+        with patch.object(review, "run", return_value={"outcome": "found", "first_row_id": 1, "last_row_id": 30}):
             self.assertEqual(reviewer.run_once(), "found")
         self.assertFalse(review.due(time.time() + 86400 * 2))  # nothing new since
         self.fill(30)
