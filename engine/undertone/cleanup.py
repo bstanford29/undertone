@@ -161,6 +161,8 @@ MIN_LENGTH_RATIO = 0.6
 # With a spoken correction, see _model_kept_enough.
 MIN_CORRECTED_RATIO = 0.4
 MAX_TAKEN_BACK_WORDS = 8
+# See _context_copied.
+COPIED_RUN_WORDS = 6
 MAX_MAYBE_TAKEN_BACK_WORDS = 4
 # A transcript over this many words is cleaned in pieces of about
 # PIECE_WORDS whole sentences. In one call over a long note the model nearly
@@ -619,6 +621,33 @@ def _context_expanded(value: str, context: dict[str, str] | None, raw_word_count
     return context is not None and len(value.split()) > max(raw_word_count * 1.8, raw_word_count + 8)
 
 
+def _context_copied(value: str, context: dict[str, str] | None, raw: str) -> bool:
+    """True when the model wrote words from the context in place of the transcript.
+
+    Looks for ``COPIED_RUN_WORDS`` words in a row that stand in the context,
+    where at least half were not said here. A speaker who repeats something
+    from the context did say it, so that never counts.
+    """
+    if not context:
+        return False
+    size = COPIED_RUN_WORDS
+    output = _correction_words(value)
+    if len(output) < size:
+        return False
+    runs = set()
+    for text in context.values():
+        words = _correction_words(text)
+        runs.update(tuple(words[index : index + size]) for index in range(len(words) - size + 1))
+    suspects = [index for index in range(len(output) - size + 1) if tuple(output[index : index + size]) in runs]
+    if not suspects:
+        return False
+    said = [False] * len(output)
+    matcher = difflib.SequenceMatcher(None, _correction_words(raw), output, autojunk=False)
+    for block in matcher.get_matching_blocks():
+        said[block.b : block.b + block.size] = [True] * block.size
+    return any(said[index : index + size].count(False) * 2 >= size for index in suspects)
+
+
 def _result_dict(
     output: str,
     model: str | None,
@@ -696,7 +725,9 @@ def _fallback_after_primary(
         logger.warning("cleanup call to %s failed (%s)", fallback_model, type(exc).__name__)
         fallback = ""
 
-    fallback_expanded = _context_expanded(fallback, context, model_word_count)
+    fallback_expanded = _context_expanded(fallback, context, model_word_count) or _context_copied(
+        fallback, context, raw
+    )
     fallback_model_text = fallback
     fallback = _postprocess(fallback, dictionary)
     fallback_ok = (
@@ -1041,6 +1072,10 @@ def clean_result(
         logger.warning("cleanup call to %s failed (%s)", primary_model, type(exc).__name__)
         primary = ""
 
+    if _context_copied(primary, context, raw):
+        logger.warning("cleanup output from %s copied the context; cleaning again without it", primary_model)
+        return clean_result(heard, level, dictionary, config, app=app)
+
     primary_expanded = _context_expanded(primary, context, model_word_count)
     primary_model_text = primary
     primary = _postprocess(primary, dictionary)
@@ -1164,6 +1199,11 @@ def stream_clean_result(
         )
         for delta in stream:
             accumulated += delta
+            if chunks_sent == 0 and _context_copied(accumulated, validated, stripped):
+                logger.warning("cleanup output from %s copied the context; cleaning again without it", primary_model)
+                result = dict(clean_result(heard, level, dictionary, config, app=app))
+                result["chunks_sent"] = 0
+                return result
             if _context_expanded(accumulated, validated, model_word_count):
                 if chunks_sent > 0:
                     return finalize_committed(truncated=True)
