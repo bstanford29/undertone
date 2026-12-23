@@ -124,7 +124,6 @@ struct SettingsScreen: View {
                 .fixedSize(horizontal: false, vertical: true)
             Text(example.about).font(Theme.label).foregroundStyle(Theme.secondary)
         }
-        .padding(.horizontal, 4)
         .padding(.vertical, 16)
         .accessibilityElement(children: .combine)
         toggle("Sort out how I think out loud",

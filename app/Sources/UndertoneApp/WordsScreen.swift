@@ -75,6 +75,14 @@ struct WordsScreen: View {
                             Text(phrase).fontWeight(.medium)
                             arrow
                             Text(replacements[phrase] ?? "").lineLimit(2)
+                            // The engine that counts removed words is also the
+                            // first that can delete a shortcut.
+                            if !removed.isEmpty {
+                                Spacer(minLength: 12)
+                                Button("Remove") { removeReplacement(phrase) }
+                                    .buttonStyle(TextButtonStyle(color: Theme.secondary))
+                                    .accessibilityLabel("Remove \(phrase)")
+                            }
                         }
                     }
                     ForEach(terms, id: \.self) { term in
@@ -246,6 +254,10 @@ struct WordsScreen: View {
 
     private func removeTerm(_ term: String) {
         change("dictionary.remove", ["term": .string(term)])
+    }
+
+    private func removeReplacement(_ phrase: String) {
+        change("dictionary.remove_replacement", ["phrase": .string(phrase)])
     }
 
     private func removeCorrection(_ fix: LearnedFix) {
