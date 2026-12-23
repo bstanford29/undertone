@@ -113,7 +113,7 @@ final class AppModel: ObservableObject {
     @Published var workingNote: String?
     @Published var engineStatusText = "Engine unavailable"
     @Published var engineReady = false
-    @Published var appPage: AppPage = .home
+    @Published var appPage: AppPage = .timeline
     private var mainWindow: NSWindow?
     @Published var soundsEnabled = true
     @Published var streamInsert = false
@@ -1279,7 +1279,10 @@ final class AppModel: ObservableObject {
         self.commandMode = false
         if let latest { lastRow = latest.row }
         lastGuardRowID = keptRaw ? rowID : nil
-        if case .failed(let reason) = outcome {
+        // Undertone never types into itself. Talking over its own window, as the
+        // last setup step asks, still worked: the words are in lastRow.
+        let overOwnWindow = target.bundleID != nil && target.bundleID == Bundle.main.bundleIdentifier
+        if case .failed(let reason) = outcome, !overOwnWindow {
             statusText = historyUpdateFailed
                 ? "Insertion failed, history update unknown"
                 : Self.failureMessage(reason)
@@ -1549,6 +1552,23 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Teaches one fix the person typed on the Timeline. False means the
+    /// engine already has an answer for that word, or was told never to ask.
+    func learnFix(from produced: String, to replacement: String, row: HistoryRow) async throws -> Bool {
+        let response = try await engine.request(op: "learned.propose", fields: [
+            "produced": .string(produced), "replacement": .string(replacement),
+            "row_id": .number(Double(row.id)), "app_bundle_id": .string(row.appBundleID ?? "unknown"),
+        ])
+        // The engine returns no suggestion when the same one is already waiting.
+        guard let id = response.suggestion?.id ?? learnedSuggestions.first(where: {
+            $0.produced.lowercased() == produced.lowercased() && $0.replacement == replacement
+        })?.id else { return false }
+        _ = try await engine.request(op: "learned.add", fields: ["suggestion_id": .number(Double(id))])
+        learnedSuggestions.removeAll { $0.id == id }
+        dictionaryRevision += 1
+        return true
+    }
+
     func insertLast(raw: Bool = false) {
         // The chord can fire while Undertone's own window is frontmost. Never
         // insert into a stale background target in that case; do nothing.
@@ -1699,9 +1719,11 @@ final class AppModel: ObservableObject {
             mainWindow.makeKeyAndOrderFront(nil)
         } else {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 760),
-                                  styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                                  styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                                   backing: .buffered, defer: false)
             window.title = "Undertone"
+            window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
             window.isReleasedWhenClosed = false
             window.setFrameAutosaveName("UndertoneMainWindow")
             window.contentView = NSHostingView(rootView: NativeAppView().environmentObject(self))
@@ -2097,19 +2119,23 @@ final class AppModel: ObservableObject {
 
     // MARK: - Quick note
 
+    /// Where a Quick note saved right now would go.
+    var quickNoteDestination: QuickNoteDestination {
+        QuickNoteRouter.destination(
+            recordingSessionID: meetings.state.isRecording ? meetings.currentSession?.sessionID : nil,
+            vaultPath: obsidianVaultPath,
+            date: Date(),
+            home: FileManager.default.homeDirectoryForCurrentUser.path
+        )
+    }
+
     /// Commits a Quick note. Returns a message when it could not be saved,
     /// and nil when it landed.
     @discardableResult
     func commitQuickNote(_ text: String) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        let recordingSessionID = meetings.state.isRecording ? meetings.currentSession?.sessionID : nil
-        let destination = QuickNoteRouter.destination(
-            recordingSessionID: recordingSessionID,
-            vaultPath: obsidianVaultPath,
-            date: Date(),
-            home: FileManager.default.homeDirectoryForCurrentUser.path
-        )
+        let destination = quickNoteDestination
         guard !previewMode else {
             showQuickNoteReceipt()
             return nil
@@ -2378,10 +2404,10 @@ final class AppModel: ObservableObject {
         return Self.isLearningNotice(pillState, term: term)
     }
 
-    /// Opens History on one row, used by Why? on a Kept raw ribbon.
+    /// Opens the Timeline on one row, used by Why? on a Kept raw ribbon.
     func openHistory(rowID: Int?) {
         historyFocusRowID = rowID
-        showApp(.history)
+        showApp(.timeline)
     }
 
     func setCleanupLevel(_ level: String) {
@@ -2424,12 +2450,8 @@ final class AppModel: ObservableObject {
         pillHiddenUntil = nil
     }
 
-    /// Opens the Settings scene, the same window ⌘, opens.
-    func openSettings() {
-        if !previewMode { externalTarget = captureExternalTarget() }
-        NSApp.activate(ignoringOtherApps: true)
-        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
-    }
+    /// Settings is a page of the main window. ⌘, opens it too.
+    func openSettings() { showApp(.settings) }
 
     /// Preview only: pins the lock and the retry offer for a screenshot.
     func setPreviewFlags(locked: Bool, errorRetry: Bool) {

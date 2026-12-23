@@ -4,15 +4,16 @@ import SwiftUI
 struct UndertoneApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     var body: some Scene {
-        // The standard Settings scene: ⌘, opens it, and so do the menu bar
-        // item, the pill's Flow menu, and the main window's Settings button.
-        Settings {
-            SettingsWindowView()
-                .environmentObject(delegate.model)
-        }
+        // An app needs one scene. Settings is a page of the main window, so
+        // this one stays empty and ⌘, goes to that page instead.
+        Settings { EmptyView() }
         .commands {
             CommandGroup(after: .appInfo) {
-                Button("Open Undertone") { delegate.model.showApp(.home) }
+                Button("Open Undertone") { delegate.model.showApp(.timeline) }
+            }
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") { delegate.model.openSettings() }
+                    .keyboardShortcut(",", modifiers: .command)
             }
         }
     }

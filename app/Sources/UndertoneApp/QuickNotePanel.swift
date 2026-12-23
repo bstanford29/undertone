@@ -81,6 +81,8 @@ enum QuickNoteRouter {
 final class QuickNoteDraft: ObservableObject {
     @Published var text = ""
     @Published var errorMessage: String?
+    /// "Saves to Obsidian", said before the note is written.
+    @Published var destination = ""
     var onCommit: (() -> Void)?
     var onCancel: (() -> Void)?
 }
@@ -124,7 +126,7 @@ final class QuickNotePanelController {
     private weak var model: AppModel?
     private(set) var isOpen = false
 
-    static let panelSize = CGSize(width: 360, height: 220)
+    static let panelSize = CGSize(width: 440, height: 230)
 
     init(model: AppModel) {
         self.model = model
@@ -159,9 +161,18 @@ final class QuickNotePanelController {
     func open() {
         guard !isOpen else { return }
         draft.errorMessage = nil
+        draft.destination = model.map { Self.destinationText(for: $0.quickNoteDestination) } ?? ""
         isOpen = true
         place()
         panel.makeKeyAndOrderFront(nil)
+    }
+
+    static func destinationText(for destination: QuickNoteDestination) -> String {
+        switch destination {
+        case .meetingNotes: return "Saves to this meeting"
+        case .dailyNote: return "Saves to Obsidian"
+        case .localFallback: return "Saves on this Mac"
+        }
     }
 
     /// Escape closes without saving.
@@ -212,76 +223,46 @@ final class QuickNotePanelController {
     }
 }
 
-/// A small dark card with one text field. Same chrome family as the dock:
-/// near-black fill, 12 point radius, a faint rim so it reads on a dark wall.
+/// A plain sheet to type on. The one line under it says where the note goes
+/// and which keys finish it.
 struct QuickNoteView: View {
     @ObservedObject var draft: QuickNoteDraft
     @FocusState private var focused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: "note.text")
-                    .font(.system(size: 13, weight: .regular))
-                Text("Quick note")
-                    .font(.system(size: 13, weight: .semibold))
-                Spacer()
-                Text("Esc closes")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.45))
-            }
-            .foregroundStyle(.white.opacity(0.85))
-            .padding(.horizontal, 14)
-            .padding(.top, 12)
-            .padding(.bottom, 8)
-
+        VStack(alignment: .leading, spacing: 12) {
             TextEditor(text: $draft.text)
                 .focused($focused)
-                .font(.system(size: 13))
-                .foregroundStyle(.white)
+                .font(.system(size: 17))
+                .lineSpacing(5)
+                .foregroundStyle(Theme.ink)
                 .scrollContentBackground(.hidden)
-                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .padding(.horizontal, 12)
-
-            if let message = draft.errorMessage {
-                Text(message)
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color(red: 0.95, green: 0.45, blue: 0.40))
-                    .lineLimit(2)
-                    .padding(.horizontal, 14)
-                    .padding(.top, 6)
+                .accessibilityLabel("Quick note")
+            HStack(spacing: 12) {
+                if let message = draft.errorMessage {
+                    Text(message).foregroundStyle(Theme.cut).lineLimit(2)
+                } else {
+                    Text(draft.destination).foregroundStyle(Theme.secondary)
+                }
+                Spacer(minLength: 0)
+                Button("\u{2318}\u{21A9} to save") { draft.onCommit?() }
+                    .buttonStyle(TextButtonStyle())
+                    .accessibilityLabel("Save")
+                Button("esc to close") { draft.onCancel?() }
+                    .buttonStyle(TextButtonStyle(color: Theme.secondary))
+                    .accessibilityLabel("Close")
             }
-
-            HStack(spacing: 8) {
-                Text("Cmd+Return saves")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.45))
-                Spacer()
-                Button("Save") { draft.onCommit?() }
-                    .buttonStyle(QuickNoteButtonStyle())
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
+            .font(.system(size: 12))
         }
+        .padding(.horizontal, 20)
+        .padding(.top, 20)
+        .padding(.bottom, 10)
         .frame(width: QuickNotePanelController.panelSize.width,
                height: QuickNotePanelController.panelSize.height)
-        .background(Color(red: 0.067, green: 0.067, blue: 0.067), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(Theme.background, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Theme.line, lineWidth: 1)
         )
         .onAppear { focused = true }
-    }
-}
-
-struct QuickNoteButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(Color(red: 0.067, green: 0.067, blue: 0.067))
-            .padding(.horizontal, 14)
-            .padding(.vertical, 6)
-            .background(Color(white: configuration.isPressed ? 0.82 : 0.96),
-                        in: RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 }
