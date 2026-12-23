@@ -1008,7 +1008,11 @@ class MeetingService:
             f"[{clock_time(chunk['offset_s'])}] {chunk['speaker']}: {chunk['text']}" for chunk in chunks
         )
         raw = self._ask_model(transcript, "catchup")
-        return {"lines": meeting_ask.read_catch_up(raw, chunks), "from_s": chunks[0]["offset_s"]}
+        lines = meeting_ask.read_catch_up(raw, chunks)
+        if not lines:
+            # Something was said, so an empty answer would wrongly read as silence.
+            raise RuntimeError("no line of the answer had a source")
+        return {"lines": lines, "from_s": chunks[0]["offset_s"]}
 
     def follow_up(self, session_id: str) -> dict[str, Any]:
         """A draft email from the notes. It is returned, never stored or sent."""

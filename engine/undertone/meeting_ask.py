@@ -32,6 +32,9 @@ MAX_ANSWER_SOURCES = 4
 CATCH_UP_SECONDS = 10 * 60.0
 
 _CITATION = re.compile(r"\[\s*\d{1,4}(?:\s*(?:,|;|-|–|and)\s*\d{1,4})*\s*\]")
+_CITED_RUN = re.compile(rf"(?:{_CITATION.pattern}\s*)+[.!?]?")
+_SENTENCE_END = re.compile(
+    r"(?<=[.!?])(?<!\bMr\.)(?<!\bMs\.)(?<!\bDr\.)(?<!\bSt\.)(?<!\bMrs\.)(?<!\bvs\.)(?<!\ba\.m\.)(?<!\bp\.m\.)\s+")
 _ANSWER_BULLET = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+(.*)$")
 _NOT_FOUND = re.compile(r"^\W*not found\b", re.IGNORECASE)
 
@@ -333,6 +336,24 @@ def _cited(text: str, evidence: list[dict[str, Any]]) -> tuple[str, list[dict[st
     return _tidy(_CITATION.sub("", text)), sources[:MAX_ANSWER_SOURCES]
 
 
+def _supported(text: str) -> str:
+    """Only the sentences that name a line themselves.
+
+    Numbers cover the sentence they end, so a claim next to a sourced one does
+    not borrow its source. A number may sit before or after the full stop.
+    """
+    kept: list[str] = []
+    start = 0
+    for tags in _CITED_RUN.finditer(text):
+        sentences = [part for part in _SENTENCE_END.split(text[start:tags.start()]) if part.strip()]
+        if sentences:
+            kept.append(sentences[-1].strip() + " " + tags.group(0).strip())
+        elif kept:
+            kept[-1] += " " + tags.group(0).strip()
+        start = tags.end()
+    return " ".join(kept)
+
+
 def read_answer(raw: str, evidence: list[dict[str, Any]]) -> dict[str, Any]:
     """Keep the parts of a model's answer that point at something real.
 
@@ -355,12 +376,12 @@ def read_answer(raw: str, evidence: list[dict[str, Any]]) -> dict[str, Any]:
         text, sources = _cited(bullet.group(1), evidence)
         if text and sources:
             points.append({"text": text, "sources": sources})
-    text, sources = _cited(" ".join(lead), evidence)
+    # This also drops an opening like "You promised two things", whose count may be wrong.
+    text, sources = _cited(_supported(" ".join(lead)), evidence)
+    if not sources:
+        text = ""
     if not sources and not points:
         return nothing
-    if not sources:
-        # An opening like "You promised two things" names no line, and its count may be wrong.
-        text = ""
     return {"found": True, "text": text, "sources": sources, "points": points[:MAX_POINTS]}
 
 
@@ -393,4 +414,4 @@ def read_catch_up(raw: str, chunks: list[dict[str, Any]]) -> list[dict[str, Any]
         for line in raw.splitlines() if line.strip() and not line.lstrip().startswith("#")
     ]
     _, links = link_summary("\n".join(bullets), "", chunks)
-    return [{"text": link["text"], "sources": link["sources"]} for link in links][:MAX_POINTS]
+    return [{"text": link["text"], "sources": link["sources"]} for link in links if link["sources"]][:MAX_POINTS]

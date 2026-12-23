@@ -170,7 +170,22 @@ class AnswerTests(unittest.TestCase):
         self.assertEqual([point["text"] for point in mixed["points"]], ["Real"])
 
 
+    def test_a_sentence_never_borrows_a_source(self):
+        n = self.number
+        for raw, expected in {
+            f"It moves to January [{n}].\nYou promised to pay $50,000.": "It moves to January.",
+            f"You promised to pay $50,000. It moves to January [{n}].": "It moves to January.",
+            f"It moves to January. [{n}] It was the fifteenth [{n}].": "It moves to January. It was the fifteenth.",
+            f"Dr. Lee moved it to 9.30 a.m. on Friday [{n}] [{n}]!": "Dr. Lee moved it to 9.30 a.m. on Friday!",
+        }.items():
+            self.assertEqual(ask.read_answer(raw, self.evidence)["text"], expected)
+
+
 class CatchUpTests(unittest.TestCase):
+    def test_a_line_without_a_real_moment_is_dropped(self):
+        chunks = [{"seq": 0, "offset_s": 0.0, "duration_s": 10.0, "speaker": "others", "text": "Launch is in March."}]
+        self.assertEqual(ask.read_catch_up("- You promised to pay $50,000. [99:59]", chunks), [])
+
     def test_only_the_last_stretch_within_the_budget(self):
         chunks = [{"seq": n, "offset_s": n * 10.0, "duration_s": 10.0, "speaker": "others", "text": "word " * 10}
                   for n in range(200)]
@@ -236,6 +251,14 @@ class ServiceAskTests(MeetingFixture):
             worker.join(10)
         self.assertEqual(len(done), 2)
         self.assertEqual(done[0], {"lines": [{"text": "Launch moves", "sources": [0]}], "from_s": 0.0})
+
+    def test_catch_up_without_sources_is_an_error_not_silence(self):
+        service = self.asking_service()
+        session_id = service.start("Launch")["session_id"]
+        self.add_chunk(service, session_id)
+        self.replies["catchup"] = "- You owe $50,000. [99:59]"
+        with self.assertRaises(RuntimeError):
+            service.catch_up(session_id)
 
     def test_catch_up_with_nothing_said(self):
         service = self.asking_service()
