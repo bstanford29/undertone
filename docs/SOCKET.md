@@ -206,6 +206,19 @@ Delete is explicit:
 
 The response is `{"id":13,"deleted":1}`. There is no automatic history deletion operation.
 
+## What cleanup took out
+
+```json
+{"id":20,"op":"speech.removed","days":7}
+{"id":20,"days":7,"dictations":12,"kinds":[{"kind":"um_uh","count":9,"kept":false}]}
+{"id":21,"op":"speech.removed_row","row_id":1}
+{"id":21,"row_id":1,"segments":[{"text":"So ","kind":"opening_so"},{"text":"send it","kind":null}]}
+```
+
+Both compare the raw and cleaned text already in history, so they cover old rows. `kinds` always lists `um_uh`, `like`, `you_know`, `repeats`, `changed_mind`, `opening_so`, and `trailing`, in that order. `days` is 1 through 366 and defaults to 7. Rows typed raw by the 60% guard are not counted. The `segments` texts join to the exact raw transcript; `kind` is null for words that stayed, and may be `other`. Um and uh are exact. The other kinds are read from a comparison of the two texts, so treat them as close.
+
+`config.update` accepts `keep_spoken`, a list of those kinds. Cleanup leaves the listed kinds in the text. An empty list, the default, removes all of them. The setting applies while `tidy_speech` is on, and to `um_uh` and `repeats` at Light. For kinds the model judges, it is a strong hint, not a guarantee.
+
 ## Learned dictionary suggestions
 
 The engine keeps pending post-insert edit suggestions in the local history

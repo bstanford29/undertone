@@ -372,6 +372,30 @@ class ServerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.engine.dispatch({'op': 'config.update', 'config': {'tidy_speech': 'off'}})
 
+    def test_removed_speech_and_the_kinds_to_keep(self):
+        row_id = self.engine.dispatch({
+            'op': 'history.record', 'raw_text': 'Um, send it Tuesday, no wait, Wednesday',
+            'clean_text': 'Send it Wednesday.', 'insert_mode': 'ax', 'app_bundle_id': 'test.app',
+        })['row_id']
+        self.engine.dispatch({'op': 'config.update', 'config': {'keep_spoken': ['trailing', 'like']}})
+        self.assertEqual(self.engine.dispatch({'op': 'config.get'})['config']['keep_spoken'], ['like', 'trailing'])
+        totals = self.engine.dispatch({'op': 'speech.removed'})
+        self.assertEqual((totals['days'], totals['dictations']), (7, 1))
+        self.assertEqual({k['kind']: k['count'] for k in totals['kinds'] if k['count']}, {'um_uh': 1, 'changed_mind': 1})
+        self.assertEqual([k['kind'] for k in totals['kinds'] if k['kept']], ['like', 'trailing'])
+        row = self.engine.dispatch({'op': 'speech.removed_row', 'row_id': row_id})
+        self.assertEqual(row['segments'][0], {'text': 'Um, ', 'kind': 'um_uh'})
+        self.assertEqual(''.join(s['text'] for s in row['segments']), 'Um, send it Tuesday, no wait, Wednesday')
+        for bad in (
+            {'op': 'speech.removed', 'days': 0},
+            {'op': 'speech.removed_row', 'row_id': 999},
+            {'op': 'speech.removed_row', 'row_id': '1'},
+            {'op': 'config.update', 'config': {'keep_spoken': 'like'}},
+            {'op': 'config.update', 'config': {'keep_spoken': ['bogus']}},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.engine.dispatch(bad)
+
     def test_dictionary_add_supersedes_auto_learning_action(self):
         row_id = self.engine.dispatch({
             'op': 'history.record', 'raw_text': 'Valora', 'clean_text': 'Valora',
