@@ -284,9 +284,9 @@ final class HotkeyMonitor: @unchecked Sendable {
     /// Every global chord Undertone claims, for the Permissions list. One
     /// source, so the screen cannot drift from the tap.
     static let chordRoster: [(chord: String, action: String)] = [
-        ("⌥⇧V", "Type last one again"),
+        ("⌥⇧V", "Paste last transcript"),
         ("⌥⇧Z", "Undo cleanup"),
-        ("⌥⇧C", "Copy last one"),
+        ("⌥⇧C", "Copy last transcript"),
         ("⌥⇧M", "Open Meetings"),
         ("⌥M", "Record or stop a meeting"),
         ("⌥S", "Quick note"),

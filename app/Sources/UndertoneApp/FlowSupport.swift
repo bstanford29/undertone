@@ -211,7 +211,7 @@ enum FlowMenu {
         }
         let cleanupTitle = cleanupLevels.first(where: { $0.id == cleanupLevel })?.title
         return [
-            .item(title: "Insert last again", key: "v", modifiers: optionShift, command: .insertLast,
+            .item(title: "Paste last transcript", key: "v", modifiers: optionShift, command: .insertLast,
                   checked: false, enabled: true),
             .item(title: "Copy last transcript", key: "c", modifiers: optionShift, command: .copyLast,
                   checked: false, enabled: true),

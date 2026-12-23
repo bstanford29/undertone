@@ -215,9 +215,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         showPillMenuItem = showPill
         menu.addItem(showPill)
         menu.addItem(.separator())
-        menu.addItem(item: "Type last one again", action: #selector(insertLast), key: "v", modifiers: [.option, .shift])
+        menu.addItem(item: "Paste last transcript", action: #selector(insertLast), key: "v", modifiers: [.option, .shift])
         menu.addItem(item: "Undo cleanup", action: #selector(insertRaw), key: "z", modifiers: [.option, .shift])
-        menu.addItem(item: "Copy last one", action: #selector(copyLast), key: "c", modifiers: [.option, .shift])
+        menu.addItem(item: "Copy last transcript", action: #selector(copyLast), key: "c", modifiers: [.option, .shift])
         menu.addItem(.separator())
         menu.addItem(item: "Settings…", action: #selector(openSettings), key: ",", modifiers: [.command])
         menu.addItem(item: "Quit Undertone", action: #selector(NSApplication.terminate(_:)), key: "q", modifiers: [.command])
