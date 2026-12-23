@@ -372,15 +372,19 @@ _CORRECTION_RE = re.compile(
 # Words that start a correction when they open the next sentence or chunk:
 # "Book it Tuesday. Sorry, Wednesday." A split never goes before one.
 CORRECTION_LEADS = ("sorry", "or rather", "oops")
-# "No" and "Wait" start a correction only as a bare interjection ("No,",
-# "Wait."), never in "No one replied" or "Wait until Friday".
-CORRECTION_INTERJECTIONS = ("no", "wait")
+# These start a correction only as a bare interjection ("No,", "Wait.",
+# "Actually,"), never in "No one replied" or "Wait until Friday".
+CORRECTION_INTERJECTIONS = ("no", "wait", "actually")
 # Words that mark a correction anywhere in a short dictation.
 _SHORT_CORRECTION_RE = re.compile(
     r"\b(?:" + "|".join(
         re.escape(phrase) for phrase in CORRECTION_PHRASES + ("sorry", "or rather", "wait", "oops")
     ) + r")\b"
 )
+# Phrases that can only take words back. The 60% guard excuses missing words
+# for these alone: "wait", "sorry", "I mean" or "make that" also turn up in
+# plain sentences ("while we wait", "you see what I mean").
+_TAKEN_BACK_RE = re.compile(r"\b(?:no wait|wait no|scratch that|strike that|actually no|or rather)\b")
 _LEADING_SOUNDS = {"um", "umm", "uh", "uhh", "uhm", "erm", "hmm"}
 
 
@@ -398,7 +402,7 @@ def opens_with_correction(text: str, *, lead_words: int = CORRECTION_LEAD_WORDS)
 def starts_correction(text: str) -> bool:
     """True when ``text`` opens a correction, after any leading "um" or "uh":
     a correction phrase in its first words, a lead word ("Sorry", "Or
-    rather"), or a bare "No," or "Wait.". A lone "No" with nothing decoded
+    rather"), or a bare "No,", "Wait." or "Actually,". A lone "No" with nothing decoded
     after it yet counts, so a unit waits to see what follows."""
     words = text.split()
     while words and "".join(char for char in words[0].lower() if char.isalnum()) in _LEADING_SOUNDS:
@@ -505,8 +509,8 @@ def _ratio_ok(output: str, raw_word_count: int) -> bool:
 def _taken_back_words(heard: str, output: str) -> int:
     """Words the speaker took back out loud and the model removed.
 
-    Counts only a removed run that holds a spoken correction ("no wait",
-    "scratch that"): the phrase itself and at most ``MAX_TAKEN_BACK_WORDS``
+    Counts only a removed run that holds an unmistakable correction
+    (``_TAKEN_BACK_RE``): the phrase itself and at most ``MAX_TAKEN_BACK_WORDS``
     words before it. What the speaker said after the phrase is what they meant,
     so a run that also drops some of that is not excused at all.
     """
@@ -516,7 +520,7 @@ def _taken_back_words(heard: str, output: str) -> int:
     for tag, start, end, _, _ in matcher.get_opcodes():
         if tag not in ("delete", "replace"):
             continue
-        phrases = list(_SHORT_CORRECTION_RE.finditer(" ".join(heard_words[start:end])))
+        phrases = list(_TAKEN_BACK_RE.finditer(" ".join(heard_words[start:end])))
         if not phrases:
             continue
         size = len(phrases[-1].group().split())

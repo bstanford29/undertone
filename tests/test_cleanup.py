@@ -540,8 +540,11 @@ class TidySpeechTests(unittest.TestCase):
             # What the speaker changed it to is missing too.
             ("book the big room for Monday no wait Tuesday at two", "Book the big room."),
             ("send it to Priya no wait Sam", "Send it to."),
+            # "wait", "I mean" and "make that" are ordinary words here.
+            ("ask Priya about the budget while we wait. Send Sam the report by email.", "Send Sam the report by email."),
+            ("ask Priya about it, she knows what I mean. Send Sam the report by email.", "Send Sam the report by email."),
             # Nothing was said after the correction.
-            ("tell Sam the budget is late oh never mind", "Tell Sam the."),
+            ("tell Sam the budget is late oh scratch that", "Tell Sam the."),
             # No correction was spoken.
             ("send the report to the whole team on Tuesday morning please", "Send the report Tuesday."),
         )
@@ -656,6 +659,8 @@ class TidySpeechTests(unittest.TestCase):
         self.assertTrue(cleanup.starts_correction("Wait, the green one."))
         self.assertTrue(cleanup.starts_correction("or rather Tuesday"))
         self.assertTrue(cleanup.starts_correction("um no wait"))
+        self.assertTrue(cleanup.starts_correction("Actually, let's email them."))
+        self.assertFalse(cleanup.starts_correction("Actually the numbers tie out."))
         self.assertFalse(cleanup.starts_correction("No one has replied yet."))
         self.assertFalse(cleanup.starts_correction("Wait until Friday to file it."))
         self.assertFalse(cleanup.starts_correction("Nothing else today."))
