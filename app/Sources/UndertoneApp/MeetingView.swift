@@ -658,7 +658,7 @@ struct MeetingView: View {
                     ForEach(chunks) { chunk in
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 5) {
-                                speakerName(chunk.speaker)
+                                personName(chunk.speaker, MeetingTurn.people(chunk, names: detailSession?.voiceNames))
                                 Text("at \(MeetingClockText.position(chunk.offsetS))")
                                     .foregroundStyle(Theme.secondary)
                             }
@@ -792,6 +792,10 @@ struct MeetingView: View {
                     .buttonStyle(TextButtonStyle())
             }
             .padding(.top, 14)
+            if let session = detailSession {
+                MeetingVoicesBar(voices: meetings.voices, meetings: meetings, session: session)
+                    .padding(.top, 8)
+            }
             playerProblem
             if shown.isEmpty {
                 Text(transcriptQuery.isEmpty ? "Nothing was said in this recording." : "Nothing matches that.")
@@ -802,7 +806,7 @@ struct MeetingView: View {
                 ForEach(shown) { turn in
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 8) {
-                            speakerName(turn.speaker)
+                            turnName(turn)
                             Text(MeetingClockText.position(turn.start))
                                 .monospacedDigit().foregroundStyle(Theme.secondary)
                             playButton(id: "turn-\(turn.id)", chunks: turn.chunks)
@@ -830,8 +834,25 @@ struct MeetingView: View {
         return turn.text(exact: exact)
     }
 
+    /// A voice can be named right where it speaks.
+    @ViewBuilder
+    private func turnName(_ turn: MeetingTurn) -> some View {
+        if let voice = turn.voice, let session = detailSession {
+            MeetingVoiceName(name: MeetingTurn.name(turn.speaker, voice: voice, names: session.voiceNames),
+                             given: session.voiceNames?[String(voice)] ?? "") {
+                meetings.nameVoice(sessionID: session.id, voice: voice, name: $0)
+            }
+        } else {
+            speakerName(turn.speaker)
+        }
+    }
+
     private func speakerName(_ speaker: MeetingSpeaker) -> some View {
-        Text(speaker == .me ? "Me" : "Others")
+        personName(speaker, MeetingTurn.name(speaker, voice: nil, names: nil))
+    }
+
+    private func personName(_ speaker: MeetingSpeaker, _ name: String) -> some View {
+        Text(name)
             .fontWeight(.semibold)
             .foregroundStyle(speaker == .me ? Theme.accent : Theme.others)
     }
@@ -997,7 +1018,7 @@ struct MeetingView: View {
     }
 
     /// Preview only: `--meeting` with list, before, live, catchup, notes, source,
-    /// transcript, download, ask, email or answer opens one page, so each can be captured in light and dark.
+    /// transcript, voices, download, ask, email or answer opens one page, so each can be captured in light and dark.
     private func showPreviewPage() {
         let arguments = ProcessInfo.processInfo.arguments
         guard let index = arguments.firstIndex(of: "--meeting"), arguments.indices.contains(index + 1) else { return }
@@ -1014,6 +1035,7 @@ struct MeetingView: View {
             switch page {
             case "source": openLine = "0-0"
             case "transcript": tab = .transcript
+            case "voices": tab = .transcript; meetings.showPreviewVoices()
             case "download": showsDownload = true
             case "catchup": Task { await assistant.readCatchUp(sessionID: "preview-sprint-plan") }
             case "email": Task { await assistant.writeEmail(sessionID: "preview-quarterly") }

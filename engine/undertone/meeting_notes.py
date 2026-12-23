@@ -226,6 +226,41 @@ def clean_text(text: str | None) -> str:
     return cleaned
 
 
+def speaker_name(speaker: str, voice: int | None = None, names: dict[str, str] | None = None) -> str:
+    """The name the person gave a voice, else "Voice 2", else Me or Others."""
+    if voice is None:
+        return SPEAKER_NAMES.get(speaker, str(speaker))
+    return (names or {}).get(str(voice)) or f"Voice {voice}"
+
+
+def by_voice(chunks: list[dict[str, Any]], names: dict[str, str]) -> list[dict[str, Any]]:
+    """Chunks as pieces with one voice each. Without voices, nothing changes."""
+    pieces = []
+    for chunk in chunks:
+        parts = chunk.get("voices") or []
+        if not parts:
+            pieces.append(chunk)
+        for part in parts:
+            pieces.append({
+                **chunk, "speaker": speaker_name(chunk["speaker"], part["voice"], names),
+                "offset_s": chunk["offset_s"] + part["start"], "duration_s": part["end"] - part["start"],
+                "text": part["text"],
+            })
+    return pieces
+
+
+def model_line(chunk: dict[str, Any], names: dict[str, str]) -> str:
+    """One chunk for a model prompt: "speaker: words".
+
+    Named people are named. A chunk stays one line with one time even when two
+    people share it, because the time is how an answer points at its source.
+    """
+    parts = chunk.get("voices") or []
+    if not any(str(part["voice"]) in names for part in parts):
+        return f"{chunk['speaker']}: {chunk['text']}"
+    return " ".join(f"{names.get(str(part['voice']), chunk['speaker'])}: {part['text']}" for part in parts)
+
+
 def _spoken(chunks: list[dict[str, Any]], exact: bool) -> list[dict[str, Any]]:
     result = []
     for chunk in sorted(chunks, key=lambda c: (c["offset_s"], c["seq"])):

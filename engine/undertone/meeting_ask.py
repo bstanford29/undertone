@@ -19,6 +19,7 @@ from .meeting_notes import (
     clean_text,
     clock_time,
     link_summary,
+    model_line,
     typed_lines,
 )
 
@@ -180,6 +181,7 @@ def _units(meeting: dict[str, Any]) -> list[dict[str, Any]]:
     """Everything in one meeting the model may quote: speech, notes, typed lines."""
     base = {key: meeting[key] for key in ("session_id", "title", "started_at")}
     spoken: dict[int, dict[str, Any]] = {}
+    names = meeting.get("voice_names") or {}
     for chunk in sorted(meeting["chunks"], key=lambda c: (c["offset_s"], c["seq"])):
         text = clean_text(chunk.get("text")).strip()
         if text:
@@ -188,6 +190,13 @@ def _units(meeting: dict[str, Any]) -> list[dict[str, Any]]:
                 "offset_s": float(chunk["offset_s"]), "speaker": chunk["speaker"],
                 "text": text, "quote": text,
             }
+            parts = chunk.get("voices") or []
+            if any(str(part["voice"]) in names for part in parts):
+                # What the model reads and the search looks through. The quote
+                # and the speaker stay as they are.
+                spoken[chunk["seq"]]["named"] = model_line(
+                    {**chunk, "speaker": SPEAKER_NAMES.get(chunk["speaker"], chunk["speaker"]),
+                     "voices": [{**part, "text": clean_text(part["text"])} for part in parts]}, names)
     sources = {link.get("text"): link.get("sources") or [] for link in meeting.get("links") or []}
     noted = []
     section = ""
@@ -216,11 +225,14 @@ def _units(meeting: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _line(unit: dict[str, Any], number: int) -> str:
-    text = unit["text"]
+    named = unit.get("named")
+    text = named or unit["text"]
     if len(text) > MAX_EVIDENCE_TEXT_CHARS:
         text = text[:MAX_EVIDENCE_TEXT_CHARS].rsplit(" ", 1)[0]
     # Only what the model reads gets dates. The quote stays word for word.
     text = date_days(text, unit["started_at"], ahead=unit["section"].casefold() == "action items")
+    if named:
+        return f"[{number}] {clock_time(unit['offset_s'])} {text}"
     if unit["kind"] == "said":
         return f"[{number}] {clock_time(unit['offset_s'])} {SPEAKER_NAMES.get(unit['speaker'], unit['speaker'])}: {text}"
     if unit["kind"] == "typed":
@@ -230,7 +242,7 @@ def _line(unit: dict[str, Any], number: int) -> str:
 
 def _cost(unit: dict[str, Any]) -> int:
     """About how many characters a line adds, with its number, time and name."""
-    return min(len(unit["text"]), MAX_EVIDENCE_TEXT_CHARS) + 48
+    return min(len(unit.get("named") or unit["text"]), MAX_EVIDENCE_TEXT_CHARS) + 48
 
 
 def select_evidence(
@@ -248,7 +260,7 @@ def select_evidence(
         return units
 
     asked = _stems(question)
-    words = [_stems(unit["text"]) for unit in units]
+    words = [_stems(unit.get("named") or unit["text"]) for unit in units]
     titles = {meeting["session_id"]: _stems(meeting["title"]) for meeting in meetings}
     counts = {word: sum(word in found for found in words) for word in asked}
     weight = {word: math.log(1 + len(units) / count) for word, count in counts.items() if count}
