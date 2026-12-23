@@ -7,7 +7,9 @@ import tempfile
 import unittest
 from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
+from undertone import config, history
 from undertone.meeting import (
     MAX_NOTES_CHARS,
     MAX_SUMMARY_CHARS,
@@ -53,6 +55,17 @@ class MeetingFixture(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         root = Path(self.temporary.name)
+        # An Engine() reads its settings and history from the home folder. On a
+        # Mac that has Undertone, those are somebody's real files.
+        home = root / "home"
+        for module, folder, path, name in (
+            (config, "CONFIG_DIR", "CONFIG_PATH", "config.yaml"),
+            (history, "HISTORY_DIR", "HISTORY_PATH", "history.sqlite"),
+        ):
+            for attribute, value in ((folder, home), (path, home / name)):
+                patcher = mock.patch.object(module, attribute, value)
+                patcher.start()
+                self.addCleanup(patcher.stop)
         self.database = root / "meeting.sqlite"
         self.audio_root = root / "retained"
         self.source = root / "source.wav"

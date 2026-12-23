@@ -322,4 +322,34 @@ final class MeetingPageTests: XCTestCase {
         plans.set("", for: upcoming("b", inMinutes: 0))
         XCTAssertEqual(plans, MeetingPlans())
     }
+
+    // MARK: Voices
+
+    func testVoicesSplitATurnAndKeepEveryWord() {
+        let turns = MeetingTurn.build(PreviewFixtures.voicedTranscript, exact: true)
+        XCTAssertEqual(turns.prefix(2).map(\.voice), [1, 2])
+        XCTAssertEqual(turns.prefix(2).map(\.id), [0, 100_000])
+        XCTAssertEqual(Set(turns.map(\.id)).count, turns.count)
+        XCTAssertEqual(turns[1].chunks[0].startInFile, 5)
+        let whole = MeetingTurn.build(PreviewFixtures.finishedTranscript, exact: true)
+        XCTAssertEqual(turns.map { $0.text(exact: true) }.joined(separator: " "),
+                       whole.map { $0.text(exact: true) }.joined(separator: " "))
+    }
+
+    func testVoicesAreCalledByTheNameTheyWereGiven() {
+        XCTAssertEqual(MeetingTurn.name(.others, voice: 1, names: ["1": "Priya"]), "Priya")
+        XCTAssertEqual(MeetingTurn.name(.others, voice: 2, names: ["1": "Priya"]), "Voice 2")
+        XCTAssertEqual(MeetingTurn.name(.others, voice: nil, names: nil), "Others")
+        XCTAssertEqual(MeetingTurn.name(.me, voice: nil, names: nil), "Me")
+        XCTAssertEqual(MeetingTurn.people(PreviewFixtures.voicedTranscript[0], names: ["1": "Priya"]), "Priya and Voice 2")
+    }
+
+    func testAChunkReadsItsVoicesAndAnOlderEngineSendsNone() throws {
+        let plain = #"{"seq":3,"offset_s":30,"duration_s":10,"speaker":"others","status":"complete","text":"Yes. No."}"#
+        XCTAssertEqual(try JSONDecoder().decode(MeetingChunkRecord.self, from: Data(plain.utf8)).pieces.count, 1)
+        let voiced = plain.dropLast() + #","voices":[{"voice":1,"start":0,"end":4,"text":"Yes.","clean_text":"Yes."},{"voice":2,"start":4,"end":10,"text":"No.","clean_text":"No."}]}"#
+        let pieces = try JSONDecoder().decode(MeetingChunkRecord.self, from: Data(voiced.utf8)).pieces
+        XCTAssertEqual(pieces.map(\.offsetS), [30, 34])
+        XCTAssertEqual(pieces.map(\.text), ["Yes.", "No."])
+    }
 }

@@ -19,7 +19,7 @@ from typing import Any
 
 import yaml
 
-from . import config as settings, dictionary, history, learning, meeting, meeting_ask, removed, review
+from . import config as settings, dictionary, history, learning, meeting, meeting_ask, removed, review, voices
 from .cleanup import SPOKEN_KINDS, OllamaModelNotFoundError, local_ollama_url
 
 logger = logging.getLogger("undertone.server")
@@ -211,6 +211,8 @@ class Engine:
                 settings.CONFIG_DIR / "meetings",
                 transcribe=self._meeting_transcribe,
                 summarize=self._meeting_summarize,
+                separate=lambda pieces: voices.separate(pieces, self._voice_models),
+                timed_words=self._meeting_words,
             )
         return self._meetings
 
@@ -227,6 +229,23 @@ class Engine:
             text = self.transcriber.transcribe(load_wav(audio_path), vocab=vocab)
             self.whisper_status = "warm"
             return text
+
+    @property
+    def _voice_models(self) -> Path:
+        return settings.CONFIG_DIR / "models" / "voices"
+
+    def _meeting_words(self, audio_path: str) -> list[Any]:
+        """The words of one chunk with times, to see where the voice changes."""
+        from .audio import load_wav
+        from .stt import make_transcriber
+
+        with self.lock:
+            if self.transcriber is None:
+                self.transcriber = make_transcriber(settings.load_config())
+            return self.transcriber.transcribe_words(load_wav(audio_path))
+
+    def _voices_status(self) -> dict[str, Any]:
+        return {"voices": {"available": voices.available(), "installed": voices.installed(self._voice_models)}}
 
     def _meeting_summarize(self, transcript_section: str, *, mode: str = "final") -> str:
         from .cleanup import _call_ollama, _remove_em_dashes
@@ -542,6 +561,18 @@ class Engine:
             return {"catch_up": self.meetings.catch_up(text_field(r, "session_id", 64))}
         if op == "meeting.followup":
             return self.meetings.follow_up(text_field(r, "session_id", 64))
+        if op == "meeting.voices_status":
+            return self._voices_status()
+        if op == "meeting.voices_install":
+            voices.install(self._voice_models)
+            return self._voices_status()
+        if op == "meeting.voices":
+            return {"session": self.meetings.find_voices(text_field(r, "session_id", 64))}
+        if op == "meeting.name_voice":
+            return {"session": self.meetings.name_voice(
+                text_field(r, "session_id", 64), r.get("voice"),
+                text_field(r, "name", meeting.MAX_VOICE_NAME_CHARS),
+            )}
         if op == "meeting.export":
             return self.meetings.export(
                 text_field(r, "session_id", 64),

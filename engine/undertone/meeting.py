@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from . import meeting_ask, meeting_notes
+from . import meeting_ask, meeting_notes, voices
 from .meeting_notes import clock_time
 
 logger = logging.getLogger(__name__)
@@ -40,6 +40,7 @@ MAX_SUMMARY_INPUT_CHARS = 12_000
 MAX_SUMMARY_ROUNDS = 8
 # How many of the newest meetings one question looks through.
 MAX_ASK_MEETINGS = 100
+MAX_VOICE_NAME_CHARS = 80
 
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 
@@ -64,7 +65,8 @@ CREATE TABLE IF NOT EXISTS meeting_sessions (
     summary_edited INTEGER NOT NULL DEFAULT 0,
     updated_at REAL,
     summary_links TEXT,
-    done_items TEXT
+    done_items TEXT,
+    voice_names TEXT
 );
 CREATE TABLE IF NOT EXISTS meeting_chunks (
     session_id TEXT NOT NULL REFERENCES meeting_sessions(id),
@@ -79,6 +81,7 @@ CREATE TABLE IF NOT EXISTS meeting_chunks (
     text TEXT,
     stt_ms REAL,
     error_code TEXT,
+    voices TEXT,
     created_at REAL NOT NULL,
     PRIMARY KEY (session_id, seq)
 );
@@ -96,11 +99,12 @@ _SESSION_COLUMNS = (
     ("updated_at", "updated_at REAL"),
     ("summary_links", "summary_links TEXT"),
     ("done_items", "done_items TEXT"),
+    ("voice_names", "voice_names TEXT"),
 )
 
 _SESSION_FIELDS = (
     "id,title,started_at,ended_at,status,summary,note_path,transcript_path,"
-    "notes,title_source,summary_edited,updated_at,summary_links,done_items"
+    "notes,title_source,summary_edited,updated_at,summary_links,done_items,voice_names"
 )
 
 
@@ -143,10 +147,14 @@ class MeetingService:
         *,
         transcribe: Callable[[str], str] | None = None,
         summarize: Callable[[str], str] | None = None,
+        separate: Callable[[list[dict[str, Any]]], list[list[tuple[float, float, int]]]] | None = None,
+        timed_words: Callable[[str], list[Any]] | None = None,
     ) -> None:
         self.database_path = Path(database_path).expanduser()
         self.audio_root = Path(audio_root).expanduser()
         self.transcribe = transcribe
+        self.separate = separate
+        self.timed_words = timed_words
         self.summarize = summarize
         self._lock = threading.RLock()
         self._initialize()
@@ -172,6 +180,8 @@ class MeetingService:
             columns = {row[1] for row in conn.execute("PRAGMA table_info(meeting_chunks)")}
             if "voice_activity" not in columns:
                 conn.execute("ALTER TABLE meeting_chunks ADD COLUMN voice_activity INTEGER NOT NULL DEFAULT 1")
+            if "voices" not in columns:
+                conn.execute("ALTER TABLE meeting_chunks ADD COLUMN voices TEXT")
             columns = {row[1] for row in conn.execute("PRAGMA table_info(meeting_sessions)")}
             for name, definition in _SESSION_COLUMNS:
                 if name not in columns:
@@ -569,13 +579,15 @@ class MeetingService:
             raise RuntimeError("summary unavailable")
         with self._connect() as db:
             rows = db.execute(
-                "SELECT seq,offset_s,speaker,text FROM meeting_chunks WHERE session_id=? ORDER BY offset_s,seq",
+                "SELECT offset_s,speaker,text,voices FROM meeting_chunks WHERE session_id=? ORDER BY offset_s,seq",
                 (session_id,),
             ).fetchall()
+        names = self._voice_names(session_id)
         lines = [
-            f"[{clock_time(offset_s)}] {speaker}: {text}"
-            for _, offset_s, speaker, text in rows
-            if isinstance(text, str) and text.strip()
+            f"[{clock_time(row[0])}] "
+            + meeting_notes.model_line({"speaker": row[1], "text": row[2], "voices": self._json_list(row[3])}, names)
+            for row in rows
+            if isinstance(row[2], str) and row[2].strip()
         ]
         if not lines:
             return "No transcript captured."
@@ -789,14 +801,15 @@ class MeetingService:
             "## Transcript",
             "",
         ]
-        for chunk in sorted(session["chunks"], key=lambda item: (item["offset_s"], item["seq"])):
+        chunks = meeting_notes.by_voice(session["chunks"], session.get("voice_names") or {})
+        for chunk in sorted(chunks, key=lambda item: (item["offset_s"], item["seq"])):
             lines.append(f"[{clock_time(chunk['offset_s'])}] **{chunk['speaker']}**: {chunk['text'] or ''}")
         return "\n".join(lines) + "\n"
 
     def _all_chunks(self, session_id: str) -> list[dict[str, Any]]:
         with self._connect() as db:
             rows = db.execute(
-                """SELECT seq,source_path,offset_s,duration_s,speaker,voice_activity,status,text,stt_ms,error_code,retained_path
+                """SELECT seq,source_path,offset_s,duration_s,speaker,voice_activity,status,text,stt_ms,error_code,retained_path,voices
                    FROM meeting_chunks WHERE session_id=? ORDER BY offset_s,seq""",
                 (session_id,),
             ).fetchall()
@@ -804,7 +817,7 @@ class MeetingService:
             {
                 "seq": value[0], "source_path": value[1], "offset_s": value[2], "duration_s": value[3], "speaker": value[4],
                 "voice_activity": bool(value[5]), "status": value[6], "text": value[7], "stt_ms": value[8],
-                "error_code": value[9], "retained_path": value[10],
+                "error_code": value[9], "retained_path": value[10], "voices": self._json_list(value[11]),
             }
             for value in rows
         ]
@@ -844,7 +857,7 @@ class MeetingService:
                 raise ValueError("Unknown meeting session")
             count = db.execute("SELECT COUNT(*) FROM meeting_chunks WHERE session_id=?", (session_id,)).fetchone()[0]
             rows = db.execute(
-                """SELECT seq,source_path,offset_s,duration_s,speaker,voice_activity,status,text,stt_ms,error_code,retained_path
+                """SELECT seq,source_path,offset_s,duration_s,speaker,voice_activity,status,text,stt_ms,error_code,retained_path,voices
                    FROM meeting_chunks WHERE session_id=? ORDER BY seq LIMIT ? OFFSET ?""",
                 (session_id, limit, offset),
             ).fetchall()
@@ -854,6 +867,8 @@ class MeetingService:
                     "voice_activity": bool(value[5]), "status": value[6], "text": value[7], "stt_ms": value[8],
                     "error_code": value[9], "retained_path": value[10],
                     "clean_text": meeting_notes.clean_text(value[7]),
+                    "voices": [{**part, "clean_text": meeting_notes.clean_text(part["text"])}
+                               for part in self._json_list(value[11])],
                 }
                 for value in rows
             ]
@@ -864,6 +879,7 @@ class MeetingService:
                 "summary_edited": bool(row[10]), "updated_at": row[11],
                 "links": self._json_list(row[12]),
                 "todos": meeting_notes.todos(row[5] or "", self._json_list(row[13])),
+                "voice_names": self._names(row[14]),
                 "chunk_count": count, "chunks": chunks,
             }
             next_offset = offset + len(chunks) if offset + len(chunks) < count else None
@@ -942,13 +958,90 @@ class MeetingService:
             ).fetchone()
         if row is None:
             raise ValueError("Unknown meeting session")
-        session = {"title": row[0], "started_at": row[1], "chunks": self._all_chunks(session_id)}
+        session = {"title": row[0], "started_at": row[1], "chunks": meeting_notes.by_voice(
+            self._all_chunks(session_id), self._voice_names(session_id))}
         if not any((chunk["text"] or "").strip() for chunk in session["chunks"]):
             raise ValueError("Meeting has no transcript yet")
         return {
             "filename": meeting_notes.export_filename(row[0], fmt),
             "content": meeting_notes.export_transcript(session, fmt=fmt, exact=exact),
         }
+
+    # ----- voices ---------------------------------------------------------
+
+    @staticmethod
+    def _names(value: str | None) -> dict[str, str]:
+        try:
+            stored = json.loads(value) if value else {}
+        except ValueError:
+            return {}
+        return stored if isinstance(stored, dict) else {}
+
+    def _voice_names(self, session_id: str) -> dict[str, str]:
+        with self._connect() as db:
+            row = db.execute("SELECT voice_names FROM meeting_sessions WHERE id=?", (session_id,)).fetchone()
+        return self._names(row[0]) if row else {}
+
+    def _finished(self, db: sqlite3.Connection, session_id: str) -> None:
+        row = db.execute("SELECT status FROM meeting_sessions WHERE id=?", (session_id,)).fetchone()
+        if row is None:
+            raise ValueError("Unknown meeting session")
+        if row[0] not in _ENDED_STATUSES:
+            raise ValueError("Meeting has not ended")
+
+    def find_voices(self, session_id: str) -> dict[str, Any]:
+        """Work out who of the others said what in a finished meeting.
+
+        The slow part runs without the service lock, so another meeting can be
+        recorded meanwhile. The text of a chunk never changes; its voices only
+        say which words belong to whom. Names from an earlier run are dropped,
+        because voice 2 may be somebody else this time.
+        """
+        session_id = self._session_id(session_id)
+        if self.separate is None:
+            raise RuntimeError("telling voices apart is unavailable")
+        with self._connect() as db:
+            self._finished(db, session_id)
+        spoken = [chunk for chunk in self._all_chunks(session_id)
+                  if chunk["speaker"] == "others" and (chunk["text"] or "").strip()]
+        if not spoken:
+            raise ValueError("Nobody else spoke in this meeting")
+        if sum(chunk["duration_s"] for chunk in spoken) > voices.MAX_AUDIO_SECONDS:
+            raise ValueError("Meeting is too long to tell voices apart")
+        found = self.separate([{"path": chunk["retained_path"], "offset_s": chunk["offset_s"]} for chunk in spoken])
+        if len(found) != len(spoken):
+            raise RuntimeError("telling voices apart returned a wrong count")
+        rows = []
+        for chunk, spans in zip(spoken, found):
+            words = []
+            if len({voice for _, _, voice in spans}) > 1 and self.timed_words is not None:
+                words = self.timed_words(chunk["retained_path"])
+            parts = voices.split_text(chunk["text"], spans, words, chunk["duration_s"])
+            rows.append((json.dumps(parts, ensure_ascii=False) if parts else None, session_id, chunk["seq"]))
+        with self._lock:
+            with self._connect() as db:
+                db.executemany("UPDATE meeting_chunks SET voices=? WHERE session_id=? AND seq=?", rows)
+                db.execute("UPDATE meeting_sessions SET voice_names=NULL WHERE id=?", (session_id,))
+            self._rewrite_note(session_id)
+            return self.get(session_id)["session"]
+
+    def name_voice(self, session_id: str, voice: Any, name: Any) -> dict[str, Any]:
+        """Give one voice a name. An empty name takes it away again."""
+        session_id = self._session_id(session_id)
+        name = " ".join(self._body(name, "voice name", MAX_VOICE_NAME_CHARS).split())
+        with self._lock:
+            known = {part["voice"] for chunk in self._all_chunks(session_id) for part in chunk["voices"]}
+            if isinstance(voice, bool) or voice not in known:
+                raise ValueError("Unknown voice")
+            names = self._voice_names(session_id)
+            names.pop(str(voice), None)
+            if name:
+                names[str(voice)] = name
+            with self._connect() as db:
+                db.execute("UPDATE meeting_sessions SET voice_names=? WHERE id=?",
+                           (json.dumps(names, ensure_ascii=False), session_id))
+            self._rewrite_note(session_id)
+            return self.get(session_id)["session"]
 
     # ----- questions ------------------------------------------------------
     #
@@ -968,13 +1061,14 @@ class MeetingService:
         where, values = ("WHERE id=?", (session_id,)) if session_id else ("", ())
         with self._connect() as db:
             rows = db.execute(
-                f"""SELECT id,title,started_at,summary,notes,summary_links FROM meeting_sessions
+                f"""SELECT id,title,started_at,summary,notes,summary_links,voice_names FROM meeting_sessions
                     {where} ORDER BY started_at DESC, id DESC LIMIT ?""",
                 (*values, MAX_ASK_MEETINGS),
             ).fetchall()
         return [
             {"session_id": row[0], "title": row[1], "started_at": row[2], "summary": row[3] or "",
-             "notes": row[4] or "", "links": self._json_list(row[5]), "chunks": self._all_chunks(row[0])}
+             "notes": row[4] or "", "links": self._json_list(row[5]), "voice_names": self._names(row[6]),
+             "chunks": self._all_chunks(row[0])}
             for row in rows
         ]
 
@@ -1004,8 +1098,9 @@ class MeetingService:
         chunks = meeting_ask.catch_up_chunks(self._all_chunks(session_id))
         if not chunks:
             return {"lines": [], "from_s": None}
+        names = self._voice_names(session_id)
         transcript = "\n".join(
-            f"[{clock_time(chunk['offset_s'])}] {chunk['speaker']}: {chunk['text']}" for chunk in chunks
+            f"[{clock_time(chunk['offset_s'])}] {meeting_notes.model_line(chunk, names)}" for chunk in chunks
         )
         raw = self._ask_model(transcript, "catchup")
         lines = meeting_ask.read_catch_up(raw, chunks)

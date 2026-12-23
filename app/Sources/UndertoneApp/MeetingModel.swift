@@ -99,6 +99,7 @@ final class MeetingModel: ObservableObject {
     let recorder: MeetingRecorder
     let assistant: MeetingAssistant
     let calendar: MeetingCalendar
+    let voices: MeetingVoices
     let previewMode: Bool
     @Published private(set) var state: State = .idle
     @Published private(set) var currentSession: MeetingSession?
@@ -187,6 +188,7 @@ final class MeetingModel: ObservableObject {
         self.engine = engine
         assistant = MeetingAssistant(engine: assistantEngine ?? engine, previewMode: previewMode)
         calendar = MeetingCalendar(previewMode: previewMode)
+        voices = MeetingVoices(engine: assistantEngine ?? engine, previewMode: previewMode)
         self.previewMode = previewMode
         self.recorder = recorder
         if let manifestURL {
@@ -451,6 +453,44 @@ final class MeetingModel: ObservableObject {
         ]).session
     }
 
+    // MARK: Voices
+
+    /// Reads a meeting again after its voices were told apart, if it is still open.
+    func reload(sessionID: String) async {
+        guard let session = currentSession, session.sessionID == sessionID, canLoadSession else { return }
+        await load(session)
+    }
+
+    /// An empty name takes the name away.
+    func nameVoice(sessionID: String, voice: Int, name: String) {
+        let before = currentSession?.voiceNames
+        setVoiceName(sessionID: sessionID, voice: voice, name: name)
+        guard !previewMode else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                _ = try await engine.meetingNameVoice(sessionID: sessionID, voice: voice, name: name)
+            } catch {
+                if currentSession?.sessionID == sessionID { currentSession?.voiceNames = before }
+                errorMessage = "Name not saved: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func setVoiceName(sessionID: String, voice: Int, name: String) {
+        guard currentSession?.sessionID == sessionID else { return }
+        var names = currentSession?.voiceNames ?? [:]
+        names[String(voice)] = name.isEmpty ? nil : name
+        currentSession?.voiceNames = names
+    }
+
+    /// Preview only: the sample meeting with its voices told apart.
+    func showPreviewVoices() {
+        guard previewMode else { return }
+        transcript = PreviewFixtures.voicedTranscript
+        currentSession?.voiceNames = ["1": "Priya"]
+    }
+
     // MARK: To-dos
 
     func loadOpenTodos() async {
@@ -553,6 +593,7 @@ final class MeetingModel: ObservableObject {
                                             updatedAt: loadedSession.updatedAt,
                                             searchText: loadedSession.searchText ?? session.searchText,
                                             links: loadedSession.links, todos: loadedSession.todos)
+            currentSession?.voiceNames = loadedSession.voiceNames
             transcript = chunks
             pending = Dictionary(uniqueKeysWithValues: chunks.compactMap { row in
                 guard MeetingLifecyclePolicy.shouldRetryChunk(status: row.status),
