@@ -1601,9 +1601,13 @@ final class MeetingWaveformPillTests: XCTestCase {
         model.meetings.setSyntheticStateForTesting(.starting)
         await drainMain()
         XCTAssertFalse(panel.isHoverOpenForTesting)
+        var tucks: [Bool] = []
+        let watching = panel.onTuckForTesting { tucks.append($0) }
         startRecording(model, sessionID: "live")
         await drainMain()
         XCTAssertTrue(panel.isHoverOpenForTesting)
+        XCTAssertFalse(tucks.contains(true), "The pill must not dim as recording begins")
+        watching.cancel()
         panel.simulateDockEscapeForTesting()
         await drainMain()
         XCTAssertFalse(panel.isHoverOpenForTesting)

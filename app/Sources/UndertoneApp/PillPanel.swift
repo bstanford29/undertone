@@ -331,6 +331,7 @@ final class PillPanelController {
     var hoverPhaseForTesting: DockHoverIntent.Phase { intent.phase }
     var hoveredControlForTesting: DockControl? { chrome.hovered }
     var isTuckedForTesting: Bool { chrome.tucked }
+    func onTuckForTesting(_ body: @escaping (Bool) -> Void) -> AnyCancellable { chrome.$tucked.sink(receiveValue: body) }
     var artForTesting: PillArtController { art }
     /// The standalone native capture harness records only this view.
     var contentViewForTesting: NSView { tracking }
@@ -519,7 +520,9 @@ final class PillPanelController {
     /// meeting keeps it in view, because nothing is being recorded.
     private func updateTuck() {
         var tucked = false
-        if case .recording = model.pillState {
+        // `update` can run before `pillStateChanged` has begun the opening
+        // look. Waiting for the mode keeps the pill from dimming there.
+        if hoverMode == .recording, case .recording = model.pillState {
             tucked = !intent.isOpen && welcome == nil && !waitForExit && dragState == nil && !model.meetings.isPaused
         }
         if chrome.tucked != tucked { chrome.tucked = tucked }
@@ -1367,9 +1370,9 @@ struct FlowBarDockView: View {
                 ZStack {
                     Color.clear
                     MeetingPill(layout: meeting, meetings: model.meetings, asleep: chrome.tucked)
-                        .opacity(chrome.tucked ? 0 : 1)
+                        // Only the fade is animated here, never the clock.
                         .animation(.easeOut(duration: reduceMotion ? FlowBarMetrics.reducedMotionFade
-                            : FlowBarMetrics.tuckDuration), value: chrome.tucked)
+                            : FlowBarMetrics.tuckDuration)) { $0.opacity(chrome.tucked ? 0 : 1) }
                 }
                     .place(rect, in: panelSize)
                     .accessibilityElement(children: .ignore)
