@@ -13,7 +13,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var quickNote: QuickNotePanelController!
     private var statusMenuItem: NSMenuItem!
     private var batteryMenuItem: NSMenuItem!
-    private var cleanupMenuItem: NSMenuItem!
     private var meetingMenuItem: NSMenuItem!
     private var showPillMenuItem: NSMenuItem!
     private var subscriptions = Set<AnyCancellable>()
@@ -101,6 +100,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if model.previewMode {
             model.openWindow("Undertone Preview") { PreviewView() }
+            // `--height 1500` makes the window tall enough to capture a whole page.
+            if let index = CommandLine.arguments.firstIndex(of: "--height"),
+               CommandLine.arguments.indices.contains(index + 1),
+               let height = Double(CommandLine.arguments[index + 1]) {
+                NSApp.windows.first { $0.title == "Undertone Preview" }?
+                    .setContentSize(NSSize(width: 1200, height: height))
+            }
             if let index = CommandLine.arguments.firstIndex(of: "--capture"),
                CommandLine.arguments.indices.contains(index + 1) {
                 capturePreview(to: CommandLine.arguments[index + 1])
@@ -123,11 +129,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem.button?.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "Undertone")
         statusItem.menu = makeMenu()
-        model.$statusText.receive(on: RunLoop.main).sink { [weak self] value in self?.statusMenuItem?.title = value }.store(in: &subscriptions)
+        model.$statusText.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateStatusItem() }.store(in: &subscriptions)
+        model.$engineReady.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateStatusItem() }.store(in: &subscriptions)
         model.$slowerOnBattery.receive(on: RunLoop.main).sink { [weak self] slower in
             self?.batteryMenuItem?.isHidden = !slower
         }.store(in: &subscriptions)
-        model.$cleanupLevel.receive(on: RunLoop.main).sink { [weak self] value in self?.cleanupMenuItem?.title = "Cleanup: \(value.capitalized)" }.store(in: &subscriptions)
         model.meetings.$state.receive(on: RunLoop.main).sink { [weak self] state in
             self?.updateMeetingMenu(state)
         }.store(in: &subscriptions)
@@ -139,19 +145,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         showInitialWindow()
     }
 
-    /// Opens straight to Permissions, once, when the globe key still runs
-    /// its system action (stealing fn's bare tap from Undertone's
-    /// hold-to-talk key) and the user has not dismissed the nudge. Marks
-    /// the nudge dismissed as soon as it fires, since it is meant to show
-    /// exactly once rather than on every qualifying launch.
+    /// Opens setup while a permission is missing. The globe key still running
+    /// its system action (stealing fn's bare tap from Undertone's hold-to-talk
+    /// key) opens it too, but only once, not on every qualifying launch.
     private func showInitialWindow() {
+        guard model.permissionSnapshot.dictationReady else {
+            model.showApp(.setup)
+            return
+        }
         let defaults = UserDefaults.standard
         guard GlobeKeySetting.needsChange, !defaults.bool(forKey: "globeKeyNudgeDismissed") else {
-            model.showApp(.home)
+            model.showApp(.timeline)
             return
         }
         defaults.set(true, forKey: "globeKeyNudgeDismissed")
-        model.showApp(.permissions)
+        model.showApp(.setup)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -182,36 +190,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func makeMenu() -> NSMenu {
         let menu = NSMenu()
-        let status = NSMenuItem(title: model.statusText, action: nil, keyEquivalent: ""); status.isEnabled = false; statusMenuItem = status; menu.addItem(status)
+        // Shown only when something needs attention; see updateStatusItem.
+        let status = NSMenuItem(title: model.statusText, action: nil, keyEquivalent: "")
+        status.isEnabled = false
+        statusMenuItem = status
+        menu.addItem(status)
         let battery = NSMenuItem(title: "Slower on battery", action: nil, keyEquivalent: "")
         battery.isEnabled = false
         battery.isHidden = !model.slowerOnBattery
         batteryMenuItem = battery
         menu.addItem(battery)
-        menu.addItem(.separator())
-        menu.addItem(item: "Open Undertone…", action: #selector(openHome))
-        let cleanup = NSMenuItem(title: "Cleanup: Medium", action: #selector(openSettings), keyEquivalent: ""); cleanup.target = self; cleanupMenuItem = cleanup; menu.addItem(cleanup)
-        menu.addItem(item: "Insert last transcript again", action: #selector(insertLast))
-        menu.addItem(item: "Undo AI edit, keep raw", action: #selector(insertRaw))
-        menu.addItem(item: "Copy last transcript", action: #selector(copyLast))
-        menu.addItem(.separator())
-        menu.addItem(item: "History…", action: #selector(openHistory), key: "h", modifiers: [.option, .shift])
-        menu.addItem(item: "Dictionary…", action: #selector(openDictionary))
-        let meeting = NSMenuItem(title: "Start meeting notes", action: #selector(startMeeting), keyEquivalent: "m")
-        meeting.keyEquivalentModifierMask = [.option, .shift]
+        menu.addItem(item: "Open Undertone", action: #selector(openTimeline))
+        let meeting = NSMenuItem(title: "Record meeting", action: #selector(startMeeting), keyEquivalent: "m")
+        meeting.keyEquivalentModifierMask = [.option]
         meeting.target = self
         meetingMenuItem = meeting
         menu.addItem(meeting)
-        menu.addItem(item: "Meetings…", action: #selector(openMeetings))
-        menu.addItem(item: "Setup…", action: #selector(openSetup))
+        menu.addItem(item: "Quick note", action: #selector(quickNoteFromMenu), key: "s", modifiers: [.option])
         let showPill = NSMenuItem(title: "Show the pill again", action: #selector(showPill), keyEquivalent: "")
         showPill.target = self
         showPill.isHidden = true
         showPillMenuItem = showPill
         menu.addItem(showPill)
-        menu.addItem(item: "Settings…", action: #selector(openSettings), key: ",", modifiers: [.command])
         menu.addItem(.separator())
+        menu.addItem(item: "Type last one again", action: #selector(insertLast), key: "v", modifiers: [.option, .shift])
+        menu.addItem(item: "Undo cleanup", action: #selector(insertRaw), key: "z", modifiers: [.option, .shift])
+        menu.addItem(item: "Copy last one", action: #selector(copyLast), key: "c", modifiers: [.option, .shift])
+        menu.addItem(.separator())
+        menu.addItem(item: "Settings…", action: #selector(openSettings), key: ",", modifiers: [.command])
         menu.addItem(item: "Quit Undertone", action: #selector(NSApplication.terminate(_:)), key: "q", modifiers: [.command])
+        updateStatusItem()
         return menu
     }
 
@@ -220,9 +228,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func copyLast() { model.copyLast() }
     @objc func openSettings() { model.openSettings() }
     @objc private func showPill() { model.showPillNow() }
-    @objc private func openHome() { model.showApp(.home) }
-    @objc private func openHistory() { model.showApp(.history) }
-    @objc private func openDictionary() { model.showApp(.dictionary) }
+    @objc private func openTimeline() { model.showApp(.timeline) }
+    @objc private func quickNoteFromMenu() { model.toggleQuickNote() }
     @objc private func startMeeting() {
         switch model.meetings.state {
         case .recording:
@@ -235,25 +242,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             break
         }
     }
-    @objc private func openMeetings() { model.showApp(.meetings) }
-    @objc private func openSetup() { model.showApp(.permissions) }
 }
 
 private extension AppDelegate {
+    /// A healthy app does not report on itself: the line appears only while
+    /// the engine is not ready.
+    func updateStatusItem() {
+        statusMenuItem?.title = model.statusText
+        statusMenuItem?.isHidden = model.engineReady
+    }
+
     func updateMeetingMenu(_ state: MeetingModel.State) {
         guard let meetingMenuItem else { return }
         switch state {
         case .idle, .error:
-            meetingMenuItem.title = "Start meeting notes"
+            meetingMenuItem.title = "Record meeting"
             meetingMenuItem.isEnabled = true
         case .starting:
-            meetingMenuItem.title = "Preparing meeting…"
+            meetingMenuItem.title = "Getting ready to record…"
             meetingMenuItem.isEnabled = false
         case .recording:
-            meetingMenuItem.title = "End meeting notes"
+            meetingMenuItem.title = "Stop and write notes"
             meetingMenuItem.isEnabled = true
         case .stopping, .summarizing:
-            meetingMenuItem.title = "Finalizing meeting…"
+            meetingMenuItem.title = "Writing notes…"
             meetingMenuItem.isEnabled = false
         }
     }

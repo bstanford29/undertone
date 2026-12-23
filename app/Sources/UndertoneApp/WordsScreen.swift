@@ -1,0 +1,241 @@
+import SwiftUI
+
+struct LearnedFix: Equatable, Identifiable, Sendable {
+    let heard: String
+    let term: String
+    let fitsSentenceOnly: Bool
+
+    /// The two maps can hold the same heard text, so the map is part of the identity.
+    var id: String { "\(fitsSentenceOnly ? "context" : "direct") \(heard)" }
+}
+
+/// What Undertone has learned: a question when it has one, the fixes it
+/// picked up, and the names and shortcuts the person added.
+@MainActor
+struct WordsScreen: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var terms: [String] = []
+    @State private var replacements: [String: String] = [:]
+    @State private var corrections: [String: String] = [:]
+    @State private var contextCorrections: [String: String] = [:]
+    @State private var newPhrase = ""
+    @State private var newText = ""
+    @State private var errorMessage: String?
+
+    nonisolated static func learnedFixes(
+        corrections: [String: String],
+        contextCorrections: [String: String]
+    ) -> [LearnedFix] {
+        let direct = corrections.map { LearnedFix(heard: $0.key, term: $0.value, fitsSentenceOnly: false) }
+        let contextual = contextCorrections.map { LearnedFix(heard: $0.key, term: $0.value, fitsSentenceOnly: true) }
+        return (direct + contextual).sorted {
+            let order = $0.heard.localizedCaseInsensitiveCompare($1.heard)
+            if order != .orderedSame { return order == .orderedAscending }
+            if $0.heard != $1.heard { return $0.heard < $1.heard }
+            if $0.term != $1.term { return $0.term < $1.term }
+            return !$0.fitsSentenceOnly && $1.fitsSentenceOnly
+        }
+    }
+
+    var body: some View {
+        let fixes = Self.learnedFixes(corrections: corrections, contextCorrections: contextCorrections)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("What Undertone has learned from you")
+                    .font(Theme.title)
+                    .accessibilityAddTraits(.isHeader)
+                if let errorMessage {
+                    Text(errorMessage).foregroundStyle(Theme.cut).padding(.top, 12)
+                }
+                ForEach(model.learnedSuggestions) { suggestion in
+                    question(suggestion).padding(.top, 20)
+                }
+                section("Fixes it picked up", "From words you corrected after it typed them.") {
+                    if fixes.isEmpty {
+                        emptyRow(model.learnFromCorrections
+                                 ? "None yet. Fix a word it typed, and it remembers."
+                                 : "None yet. Turn on \u{201C}Learn when I fix a word\u{201D} in Settings.")
+                    }
+                    ForEach(fixes) { fix in fixRow(fix) }
+                }
+                section("Names and shortcuts",
+                        "Add a name to spell it right, or a phrase that types something longer.") {
+                    addRow
+                    ForEach(replacements.keys.sorted(), id: \.self) { phrase in
+                        row {
+                            Text(phrase).fontWeight(.medium)
+                            arrow
+                            Text(replacements[phrase] ?? "").lineLimit(2)
+                        }
+                    }
+                    ForEach(terms, id: \.self) { term in
+                        row {
+                            Text(term).fontWeight(.medium)
+                            Spacer(minLength: 12)
+                            Button("Remove") { removeTerm(term) }
+                                .buttonStyle(TextButtonStyle(color: Theme.secondary))
+                                .accessibilityLabel("Remove \(term)")
+                        }
+                    }
+                }
+            }
+            .padding(.top, 28)
+            .padding(.bottom, 56)
+            .themeColumn()
+        }
+        .task {
+            await load()
+            await model.refreshLearnedSuggestions()
+        }
+        // Reload when a learn, an Undo or a yes changed the dictionary while
+        // this screen is open.
+        .onChange(of: model.dictionaryRevision) { _, _ in Task { await load() } }
+    }
+
+    // MARK: Pieces
+
+    private func question(_ suggestion: LearnedSuggestion) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("You changed \u{201C}\(suggestion.produced)\u{201D} to \u{201C}\(suggestion.replacement)\u{201D}.")
+                    .font(.system(size: 16, weight: .semibold))
+                Text("Write \(suggestion.replacement) from now on?").foregroundStyle(Theme.secondary)
+            }
+            Spacer(minLength: 12)
+            Button("Not this one") { model.decideSuggestion(suggestion, action: "learned.ignore") }
+                .buttonStyle(TextButtonStyle(color: Theme.secondary))
+                .contextMenu {
+                    Button("Never ask about \u{201C}\(suggestion.produced)\u{201D}") {
+                        model.decideSuggestion(suggestion, action: "learned.never_ask")
+                    }
+                }
+            Button("Yes, always") { model.decideSuggestion(suggestion, action: "learned.add") }
+                .buttonStyle(PrimaryButtonStyle())
+        }
+        .padding(.horizontal, 22)
+        .padding(.vertical, 16)
+        .background(Theme.accentSoft, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func section<Content: View>(_ title: String, _ detail: String,
+                                        @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(title).font(Theme.heading).accessibilityAddTraits(.isHeader)
+            Text(detail).foregroundStyle(Theme.secondary).padding(.top, 2).padding(.bottom, 10)
+            content()
+        }
+        .padding(.top, 40)
+    }
+
+    private func row<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(spacing: 0) {
+            ThemeDivider()
+            HStack(spacing: 12) { content() }
+                .font(Theme.reading)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        }
+    }
+
+    private func emptyRow(_ text: String) -> some View {
+        row { Text(text).font(Theme.body).foregroundStyle(Theme.secondary) }
+    }
+
+    private var arrow: some View {
+        Image(systemName: "arrow.right")
+            .font(.system(size: 12))
+            .foregroundStyle(Theme.secondary)
+            .accessibilityLabel("becomes")
+    }
+
+    private func fixRow(_ fix: LearnedFix) -> some View {
+        row {
+            Text(fix.heard).foregroundStyle(Theme.secondary)
+            arrow
+            Text(fix.term).fontWeight(.medium)
+            if fix.fitsSentenceOnly {
+                Text("only for the name").font(Theme.label).foregroundStyle(Theme.secondary)
+            }
+            Spacer(minLength: 12)
+            Button("Forget") { removeCorrection(fix) }
+                .buttonStyle(TextButtonStyle(color: Theme.secondary))
+                .accessibilityLabel("Forget \(fix.heard)")
+        }
+    }
+
+    private var addRow: some View {
+        row {
+            TextField("Name or phrase", text: $newPhrase).frame(maxWidth: 240).onSubmit(add)
+            TextField("Types this instead (optional)", text: $newText).onSubmit(add)
+            Button("Add", action: add)
+                .buttonStyle(TextButtonStyle())
+                .disabled(trimmed(newPhrase).isEmpty)
+        }
+        .textFieldStyle(.plain)
+    }
+
+    private func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    // MARK: Data
+
+    private func load() async {
+        if model.previewMode {
+            terms = PreviewFixtures.terms
+            replacements = PreviewFixtures.replacements
+            corrections = PreviewFixtures.corrections
+            contextCorrections = PreviewFixtures.contextCorrections
+            return
+        }
+        do {
+            apply(try await model.engine.request(op: "dictionary.list"))
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func apply(_ response: EngineResponse) {
+        terms = response.terms ?? terms
+        replacements = response.replacements ?? replacements
+        corrections = response.corrections ?? corrections
+        contextCorrections = response.contextCorrections ?? contextCorrections
+    }
+
+    /// A name alone goes to the vocabulary. With a second text it becomes a
+    /// shortcut that types that text.
+    private func add() {
+        let phrase = trimmed(newPhrase), text = trimmed(newText)
+        guard !phrase.isEmpty else { return }
+        let sent = text.isEmpty
+            ? change("dictionary.add", ["term": .string(phrase)])
+            : change("dictionary.replace", ["phrase": .string(phrase), "replacement": .string(text)])
+        if sent { newPhrase = ""; newText = "" }
+    }
+
+    private func removeTerm(_ term: String) {
+        change("dictionary.remove", ["term": .string(term)])
+    }
+
+    private func removeCorrection(_ fix: LearnedFix) {
+        change("dictionary.remove_correction", ["heard": .string(fix.heard), "term": .string(fix.term)])
+    }
+
+    /// Every change answers with the whole dictionary, so one reply refreshes
+    /// all four lists.
+    @discardableResult
+    private func change(_ op: String, _ fields: [String: JSONValue]) -> Bool {
+        guard !model.previewMode else {
+            errorMessage = "The preview does not change your words."
+            return false
+        }
+        Task {
+            do {
+                apply(try await model.engine.request(op: op, fields: fields))
+                errorMessage = nil
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+        return true
+    }
+}
