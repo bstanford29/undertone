@@ -67,6 +67,13 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(len(links), 1)
         self.assertIsNone(links[0]["note"])
 
+    def test_a_stray_none_noted_leaves_only_a_section_that_has_items(self):
+        summary, links = notes.link_summary(
+            "## Decisions\n- None noted.\n\n## Action items\n- You send v4 [00:20]\n- None noted [n1].", "parking", CHUNKS
+        )
+        self.assertEqual(summary, "## Decisions\n- None noted.\n\n## Action items\n- You send v4")
+        self.assertEqual(len(links), 1)
+
     def test_ordinary_brackets_and_untagged_text_survive(self):
         raw = "Plain paragraph\n- Ship [draft] at 10:30 to the team"
         self.assertEqual(notes.link_summary(raw, "", CHUNKS)[0], raw)

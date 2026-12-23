@@ -37,6 +37,10 @@ MAX_LIVE_AUDIO_SAMPLES = 16000 * 60
 LIVE_SESSION_IDLE_SECONDS = 20 * 60
 STREAMING_OPS = {"clean.stream", "dictation.finish"}
 
+# Nobody waits at the keyboard for a summary, and the large model can take most
+# of a minute just to load, so a meeting call may run longer than dictation's.
+MEETING_MODEL_TIMEOUT_SECONDS = 300
+
 # The three meeting prompts. Intermediate rounds stay plain; only the last round
 # writes the headings, so a long meeting gets one set of sections, not several.
 MEETING_SECTION_PROMPT = """You condense one part of a local meeting transcript into plain notes.
@@ -72,6 +76,7 @@ The text may open with "Typed notes:", numbered lines the person typed during
 the meeting, such as [n1]. They show what mattered to the person. They are not
 evidence of what was said. When a bullet in any section fills in one of those
 lines, also end it with that number, such as [04:05] [n1]. Do not repeat the typed line itself.
+Leave out a typed line the meeting never covered.
 
 Never use em dashes. Return only the Markdown."""
 
@@ -189,6 +194,7 @@ class Engine:
             cfg["ollama_url"],
             cfg.get("ollama_keep_alive", "60m"),
             num_ctx=cfg.get("ollama_num_ctx", 8192),
+            timeout=MEETING_MODEL_TIMEOUT_SECONDS,
         ))
 
     @staticmethod

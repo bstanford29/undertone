@@ -11,14 +11,18 @@ actor EngineClient {
 
     init(path: String = NSString(string: "~/.undertone/engine.sock").expandingTildeInPath) { self.path = path }
 
-    func request(op: String, fields: [String: JSONValue] = [:]) throws -> EngineResponse {
+    /// Writing notes for a long meeting takes several local model calls in one
+    /// request, so it may be quiet for far longer than anything else.
+    static let meetingNotesTimeoutSeconds = 30 * 60
+
+    func request(op: String, fields: [String: JSONValue] = [:], timeoutSeconds: Int = 120) throws -> EngineResponse {
         var payload = fields
         payload["op"] = .string(op)
         let requestID = nextID
         payload["id"] = .number(Double(requestID))
         nextID += 1
         let data = try JSONEncoder().encode(payload)
-        let fd = try connect()
+        let fd = try connect(timeoutSeconds: timeoutSeconds)
         defer { Darwin.close(fd) }
         var readBuffer = Data()
         var line = data
@@ -82,7 +86,8 @@ actor EngineClient {
 
     /// Asks the engine to write the summary again for a finished meeting.
     func meetingSummarize(sessionID: String) throws -> EngineResponse {
-        try request(op: "meeting.summarize", fields: ["session_id": .string(sessionID)])
+        try request(op: "meeting.summarize", fields: ["session_id": .string(sessionID)],
+                    timeoutSeconds: Self.meetingNotesTimeoutSeconds)
     }
 
     /// The whole transcript as one file's name and text. Nothing is written.
@@ -102,17 +107,23 @@ actor EngineClient {
         try request(op: "meeting.todos", fields: ["limit": .number(50)])
     }
 
+    /// Ends the meeting, writes its notes, and exports them when a vault is set.
+    func meetingEnd(sessionID: String) throws -> EngineResponse {
+        try request(op: "meeting.end", fields: ["session_id": .string(sessionID)],
+                    timeoutSeconds: Self.meetingNotesTimeoutSeconds)
+    }
+
     /// Each NDJSON request gets one fresh connection. The local server may
     /// close an idle connection after 30 seconds, and keeping a descriptor
     /// across requests can leave the next request writing to a stale socket.
     /// There is deliberately no automatic retry: an uncertain mutating request
     /// must never replay.
-    private func connect() throws -> Int32 {
+    private func connect(timeoutSeconds: Int = 120) throws -> Int32 {
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw EngineClientError.system("socket: \(String(cString: strerror(errno)))") }
         var noSignal: Int32 = 1
         _ = withUnsafePointer(to: &noSignal) { setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, $0, socklen_t(MemoryLayout<Int32>.size)) }
-        var timeout = timeval(tv_sec: 120, tv_usec: 0)
+        var timeout = timeval(tv_sec: timeoutSeconds, tv_usec: 0)
         _ = withUnsafePointer(to: &timeout) { setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, $0, socklen_t(MemoryLayout<timeval>.size)) }
         _ = withUnsafePointer(to: &timeout) { setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, $0, socklen_t(MemoryLayout<timeval>.size)) }
         var address = sockaddr_un()

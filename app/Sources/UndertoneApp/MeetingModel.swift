@@ -364,7 +364,7 @@ final class MeetingModel: ObservableObject {
             flushEdits()
             await saveRequest?.value
             do {
-                let response = try await engine.request(op: "meeting.end", fields: ["session_id": .string(sessionID)])
+                let response = try await engine.meetingEnd(sessionID: sessionID)
                 if let session = self.session(from: response) { currentSession = session }
                 clearManifest()
                 state = .idle
@@ -705,7 +705,7 @@ final class MeetingModel: ObservableObject {
                 guard self.state == .summarizing,
                       self.currentSession?.sessionID == exportSessionID,
                       self.pending.isEmpty else { return }
-                let response = try await engine.request(op: "meeting.end", fields: ["session_id": .string(exportSessionID)])
+                let response = try await engine.meetingEnd(sessionID: exportSessionID)
                 guard self.currentSession?.sessionID == exportSessionID, self.pending.isEmpty else {
                     let message = "Export finished without clearing pending audio."
                     self.state = .error(message)

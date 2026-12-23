@@ -49,6 +49,10 @@ def clock_time(seconds: float) -> str:
     return f"{minutes:02d}:{secs:02d}"
 
 
+def _is_nothing(text: str) -> bool:
+    return text.casefold().strip(" .") in _NOTHING
+
+
 def typed_lines(notes: str) -> list[str]:
     """The person's own lines, in order, without blank ones."""
     return [line.strip() for line in (notes or "").splitlines() if line.strip()]
@@ -144,7 +148,7 @@ def link_summary(
         if not text:
             continue
         lines.append(bullet.group(1) + text)
-        if text.casefold().strip(" .") in _NOTHING:
+        if _is_nothing(text):
             continue
         words = _content_words(text)
         sources: list[int] = []
@@ -160,7 +164,30 @@ def link_summary(
         links.append({
             "section": section, "text": text, "note": note, "sources": sources[:MAX_SOURCES],
         })
-    return "\n".join(lines).strip(), links
+    return "\n".join(_without_stray_nothing(lines)).strip(), links
+
+
+def _without_stray_nothing(lines: list[str]) -> list[str]:
+    """Drop a "None noted" bullet from a section that does have something in it."""
+    result: list[str] = []
+    section: list[str] = []
+
+    def close() -> None:
+        bullets = [match.group(2) for match in map(_BULLET.match, section) if match]
+        if any(not _is_nothing(text) for text in bullets):
+            section[:] = [
+                line for line in section
+                if not ((match := _BULLET.match(line)) and _is_nothing(match.group(2)))
+            ]
+        result.extend(section)
+        section.clear()
+
+    for line in lines:
+        if _HEADING.match(line):
+            close()
+        section.append(line)
+    close()
+    return result
 
 
 def action_items(summary: str) -> list[str]:
@@ -175,7 +202,7 @@ def action_items(summary: str) -> list[str]:
         bullet = _BULLET.match(line)
         if inside and bullet:
             text = bullet.group(2).strip()
-            if text and text.casefold().strip(" .") not in _NOTHING:
+            if text and not _is_nothing(text):
                 items.append(text)
     return items
 
