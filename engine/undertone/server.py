@@ -20,7 +20,7 @@ from urllib.parse import urlparse
 
 import yaml
 
-from . import config as settings, dictionary, history, learning, meeting, removed
+from . import config as settings, dictionary, history, learning, meeting, removed, review
 from .cleanup import SPOKEN_KINDS, OllamaModelNotFoundError
 
 logger = logging.getLogger("undertone.server")
@@ -147,11 +147,19 @@ class Engine:
         self.transcriber = None
         self._live: tuple[str, Any] | None = None
         self._meetings: meeting.MeetingService | None = None
+        self._last_meeting_op = float("-inf")
+        self.reviewer = review.Reviewer(self._in_use)
         self.whisper_status = "loading"
         self.cleanup_status = "loading"
         # The High model loads on first use, so it starts cold, not loading.
         self.high_status = "cold"
         self.error = None
+
+    def _in_use(self) -> bool:
+        """True while someone dictates or records a meeting. The review waits then."""
+        live = self._live
+        now = time.monotonic()
+        return (live is not None and now - live[1].last_activity < 60) or now - self._last_meeting_op < 180
 
     @property
     def meetings(self) -> meeting.MeetingService:
@@ -240,11 +248,15 @@ class Engine:
                     "model": cfg["cleanup_model"], "error_message": self.error,
                     "high": self.high_status, "high_model": cfg.get("cleanup_high_model"),
                     "keep_alive": str(cfg.get("ollama_keep_alive", "60m"))}
-        if isinstance(r.get("op"), str) and r["op"].startswith(("learning.", "learned.", "speech.")):
+        if isinstance(r.get("op"), str) and r["op"].startswith(("learning.", "learned.", "speech.", "profile.")):
             # These operations use their own local lock and do not need either
             # model, so recovery remains available during model warm-up.
             return self._dispatch(r, emit=emit)
+        if r.get("op") in {"clean", "clean.stream", "transcribe", "command", "dictation.start"}:
+            self.reviewer.step_aside()
         if isinstance(r.get("op"), str) and r["op"].startswith("meeting."):
+            if r["op"] in {"meeting.start", "meeting.chunk", "meeting.end", "meeting.summarize"}:
+                self._last_meeting_op = time.monotonic()
             # MeetingService owns session serialization. Only in-process Whisper
             # takes the model lock; long Ollama summaries must not block dictation.
             with self.lock:
@@ -264,7 +276,7 @@ class Engine:
         context = r.get("context")
         if context is not None and not isinstance(context, dict):
             raise ValueError("Invalid cleanup context")
-        return cfg, level, app, context, text_field(r, "raw")
+        return review.with_profile(cfg), level, app, context, text_field(r, "raw")
 
     # ----- live dictation -------------------------------------------------
 
@@ -303,7 +315,7 @@ class Engine:
             logger.info("dropping an unfinished live dictation session")
             stale.cancel()
         session = LiveDictation(
-            self.transcriber, clean_result, level=level, dictionary=data, config=cfg, app=app,
+            self.transcriber, clean_result, level=level, dictionary=data, config=review.with_profile(cfg), app=app,
             context=validated, vocab=vocab,
             min_unit_words=int(cfg.get("live_min_unit_words", 8)),
             max_unit_words=int(cfg.get("live_max_unit_words", 40)),
@@ -489,7 +501,8 @@ class Engine:
         if op == "config.update":
             changes = r.get("config")
             booleans = {"sounds", "whisper_mode", "toggle_mode", "streaming", "pill_persistent", "stream_insert",
-                        "double_tap_lock", "learn_from_corrections", "live_dictation", "tidy_speech"}
+                        "double_tap_lock", "learn_from_corrections", "live_dictation", "tidy_speech",
+                        "nightly_review"}
             allowed = booleans | {"cleanup_level", "hold_key", "obsidian_vault_path", "pill_edge", "pill_offset",
                                   "app_prompt_variants", "keep_spoken"}
             if not isinstance(changes, dict) or set(changes) - allowed:
@@ -740,6 +753,13 @@ class Engine:
         if op in {"learned.add", "learned.ignore", "learned.never_ask"}:
             action = op.removeprefix("learned.")
             return learning.act(r.get("suggestion_id"), action)
+        if op == "profile.list":
+            return {**review.list_items(), "running": self.reviewer.running,
+                    "enabled": settings.load_config()["nightly_review"]}
+        if op == "profile.undo":
+            return review.undo(r.get("profile_id"))
+        if op == "profile.review_now":
+            return {"started": self.reviewer.start_now()}
         if op == "speech.removed":
             with history._connect() as db:
                 return removed.summary(db, r.get("days", 7), settings.load_config()["keep_spoken"])
@@ -907,7 +927,9 @@ def _serve_owned(path: Path) -> None:
         os.umask(previous)
     try:
         threading.Thread(target=engine.warm, daemon=True).start()
+        engine.reviewer.start()
         server.serve_forever()
     finally:
+        engine.reviewer.stop()
         server.server_close()
         path.unlink(missing_ok=True)

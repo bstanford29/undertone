@@ -414,8 +414,16 @@ def propose(
     replacement: str,
     row_id: int,
     app_bundle_id: str,
+    *,
+    reason: str = "post_insert_edit",
 ) -> dict[str, Any] | None:
-    """Queue a bounded post-edit suggestion for the matching history row."""
+    """Queue a bounded suggestion for the matching history row.
+
+    ``reason`` is "review" when the nightly review found it. An ignored fix may
+    be offered again after a new edit, but a review never repeats itself.
+    """
+    if reason not in {"post_insert_edit", "review"}:
+        raise ValueError("Invalid suggestion reason")
     produced = _phrase(produced, "produced")
     replacement = _phrase(replacement, "replacement")
     row_id = _row_id(row_id)
@@ -435,6 +443,11 @@ def propose(
         if db.execute(
             "SELECT 1 FROM learned_suppressions WHERE produced_key = ?",
             (produced_key,),
+        ).fetchone():
+            return None
+        if reason == "review" and db.execute(
+            "SELECT 1 FROM learned_suggestions WHERE produced_key = ? AND replacement_key = ?",
+            (produced_key, replacement_key),
         ).fetchone():
             return None
         # A learned fix is global, so the same fix from another app is the same
@@ -459,7 +472,7 @@ def propose(
                 row_id,
                 app_bundle_id,
                 created_at,
-                "post_insert_edit",
+                reason,
                 produced_key,
                 replacement_key,
             ),
@@ -471,7 +484,7 @@ def propose(
             "row_id": row_id,
             "app_bundle_id": app_bundle_id,
             "created_at": created_at,
-            "reason": "post_insert_edit",
+            "reason": reason,
         }
 
 

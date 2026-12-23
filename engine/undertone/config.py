@@ -38,6 +38,10 @@ DEFAULTS: dict[str, Any] = {
     "tidy_speech": True,
     # Kinds of spoken clutter to leave in the text, from cleanup.SPOKEN_KINDS.
     "keep_spoken": [],
+    # Learn from the local history once a day, while the Mac is idle and
+    # plugged in. An empty review_model uses cleanup_high_model.
+    "nightly_review": True,
+    "review_model": "",
     "short_utterance_words": 6,
     "min_speech_seconds": 0.4,
     "min_speech_rms": 0.004,
@@ -120,6 +124,10 @@ def load_config() -> dict[str, Any]:
     if not isinstance(config.get("tidy_speech"), bool):
         config["tidy_speech"] = DEFAULTS["tidy_speech"]
 
+    if not isinstance(config.get("nightly_review"), bool):
+        config["nightly_review"] = DEFAULTS["nightly_review"]
+    if not isinstance(config.get("review_model"), str):
+        config["review_model"] = DEFAULTS["review_model"]
     kept = config.get("keep_spoken")
     config["keep_spoken"] = [kind for kind in SPOKEN_KINDS if kind in kept] if isinstance(kept, list) else []
 

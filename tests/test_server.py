@@ -407,6 +407,23 @@ class ServerTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 self.engine.dispatch(bad)
 
+    def test_the_learned_profile_reaches_cleanup_and_can_be_undone(self):
+        from undertone import review
+        review._save([review.Item('filler', 'to be honest', '', 'other', 4)])
+        listed = self.engine.dispatch({'op': 'profile.list'})
+        self.assertEqual((listed['enabled'], listed['running'], listed['last_review']), (True, False, None))
+        [item] = [entry for entry in listed['items'] if entry['type'] == 'filler']
+        cfg = self.engine._clean_args({'raw': 'x'})[0]
+        self.assertEqual(cfg['speech_profile'], [('filler', 'to be honest', '', 'other')])
+        self.assertEqual(self.engine.dispatch({'op': 'profile.undo', 'profile_id': item['id']})['status'], 'undone')
+        self.assertEqual(self.engine._clean_args({'raw': 'x'})[0]['speech_profile'], [])
+        # The profile is never written into the user's config file.
+        self.assertNotIn('speech_profile', self.engine.dispatch({'op': 'config.get'})['config'])
+        for bad in ({'op': 'profile.undo', 'profile_id': 999}, {'op': 'profile.undo'},
+                    {'op': 'config.update', 'config': {'nightly_review': 'yes'}}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.engine.dispatch(bad)
+
     def test_dictionary_add_supersedes_auto_learning_action(self):
         row_id = self.engine.dispatch({
             'op': 'history.record', 'raw_text': 'Valora', 'clean_text': 'Valora',

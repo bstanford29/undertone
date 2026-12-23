@@ -229,6 +229,21 @@ Delete is explicit:
 
 The response is `{"id":13,"deleted":1}`. There is no automatic history deletion operation.
 
+## The learned profile
+
+```json
+{"id":30,"op":"profile.list"}
+{"id":30,"enabled":true,"running":false,"last_review":{"finished_at":1797993336.0,"outcome":"learned","studied":80,"tested":40,"learned":1},"items":[{"id":4,"type":"filler","before":"to be honest","after":"","kind":"other","seen":6,"learned_at":1797993336.0,"reason":"review"}]}
+{"id":31,"op":"profile.undo","profile_id":4}
+{"id":32,"op":"profile.review_now"}
+```
+
+Once a day, when the Mac is plugged in and has been idle for 15 minutes, a larger local model studies recent dictations (`engine/undertone/review.py`). It stops as soon as someone dictates or records a meeting. `nightly_review` in the config turns it off.
+
+`items` is newest first. `type` is `filler` (a phrase to drop when it adds nothing), `example` (a before and after that shows a change of mind), or `word` (a learned word fix from the dictionary). A `word` has a null `id`; remove it with `dictionary.remove_correction`, with `before` as `heard` and `after` as `term`. `reason` is `review`, `edit` (the user fixed it), or `dictionary` (no record of when). `learned_at` may be null. `last_review` is null before the first review; `outcome` is `learned`, `nothing_new`, `failed_test`, `interrupted`, or `error`.
+
+An undone item is never learned again. Possible name mistakes are not applied: they appear in `learned.list` with the reason `review` and wait for the user. `profile.review_now` starts a review without the idle and power checks and returns `{"started":false}` when one is running.
+
 ## What cleanup took out
 
 ```json
