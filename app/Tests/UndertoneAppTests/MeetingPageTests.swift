@@ -202,4 +202,68 @@ final class MeetingPageTests: XCTestCase {
         XCTAssertNil(MeetingView.problemText(error: nil, pendingCount: 2, isBusy: true), "waiting audio is normal while recording")
         XCTAssertNil(MeetingView.problemText(error: nil, pendingCount: 0, isBusy: false))
     }
+
+    // MARK: Questions
+
+    func testAnswersDecodeFromTheEngine() throws {
+        let json = """
+        {"id":1,"answer":{"found":true,"text":"March.","searched":3,"points":[],"sources":[
+        {"session_id":"a","title":"Launch","started_at":10,"seq":null,"offset_s":null,"speaker":null,"quote":"March"}]}}
+        """
+        let answer = try XCTUnwrap(JSONDecoder().decode(EngineResponse.self, from: Data(json.utf8)).answer)
+        XCTAssertEqual(answer.searched, 3)
+        XCTAssertNil(answer.sources[0].seq)
+        let caught = try JSONDecoder().decode(EngineResponse.self, from: Data(
+            #"{"id":1,"catch_up":{"lines":[{"text":"Budget next","sources":[2]}],"from_s":0.0}}"#.utf8)).catchUp
+        XCTAssertEqual(caught, MeetingCatchUp(lines: [.init(text: "Budget next", sources: [2])], fromS: 0))
+    }
+
+    func testASourceNamesItsMeetingOnlyOutsideThatMeeting() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func source(at offset: Double?) -> MeetingAnswerSource {
+            MeetingAnswerSource(sessionID: "a", title: "Launch", startedAt: now.timeIntervalSince1970,
+                                seq: 1, offsetS: offset, speaker: .me, quote: "Yes")
+        }
+        XCTAssertEqual(source(at: 65).label(within: nil, now: now, calendar: calendar), "Launch, today, at 01:05")
+        XCTAssertEqual(source(at: nil).label(within: "b", now: now, calendar: calendar), "Launch, today")
+        XCTAssertEqual(source(at: 65).label(within: "a", now: now, calendar: calendar), "At 01:05")
+        XCTAssertEqual(source(at: nil).label(within: "a", now: now, calendar: calendar), "In the notes")
+    }
+
+    func testAnAnswerStaysOnlyWhileItsQuestionIsInTheBox() {
+        func shows(_ query: String, session: String? = nil) -> Bool {
+            MeetingAssistant.showsAnswer(.working, question: "When?", query: query, askedSessionID: session)
+        }
+        XCTAssertTrue(shows(" When? "))
+        XCTAssertFalse(shows("When? And"))
+        XCTAssertFalse(shows("When?", session: "a"), "an answer about one meeting stays on its page")
+        XCTAssertFalse(MeetingAssistant.showsAnswer(.idle, question: "", query: "", askedSessionID: nil))
+    }
+
+    func testTheDraftKeepsEditsAndOpensAsOneMessage() async throws {
+        let assistant = MeetingAssistant(engine: EngineClient(path: "/nonexistent"), previewMode: true)
+        await assistant.writeEmail(sessionID: "a")
+        assistant.editEmail("Q&A + notes\nDone = 100%")
+        guard case .ready(let draft) = assistant.email else { return XCTFail("no draft") }
+        let url = try XCTUnwrap(draft.mailURL?.absoluteString)
+        XCTAssertTrue(url.hasSuffix("&body=Q%26A%20%2B%20notes%0D%0ADone%20%3D%20100%25"), url)
+        await assistant.ask("When?")
+        assistant.clearPage()
+        XCTAssertEqual(assistant.email, .idle)
+        XCTAssertNotEqual(assistant.answer, .idle, "an answer about every meeting outlives one page")
+        await assistant.ask("When?", sessionID: "a")
+        assistant.clearPage()
+        XCTAssertEqual(assistant.answer, .idle)
+    }
+
+    func testAFailedQuestionSaysSo() async {
+        let assistant = MeetingAssistant(engine: EngineClient(path: "/nonexistent"), previewMode: false)
+        await assistant.ask("  When?  ")
+        guard case .failed = assistant.answer else { return XCTFail("no failure") }
+        XCTAssertEqual(assistant.question, "When?")
+        await assistant.ask("   ")
+        XCTAssertEqual(assistant.question, "When?", "an empty question asks nothing")
+    }
 }

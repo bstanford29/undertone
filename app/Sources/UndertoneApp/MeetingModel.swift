@@ -97,6 +97,7 @@ final class MeetingModel: ObservableObject {
 
     let engine: EngineClient
     let recorder: MeetingRecorder
+    let assistant: MeetingAssistant
     let previewMode: Bool
     @Published private(set) var state: State = .idle
     @Published private(set) var currentSession: MeetingSession?
@@ -178,9 +179,12 @@ final class MeetingModel: ObservableObject {
                                          exportInFlight: exportTask != nil)
     }
 
-    init(engine: EngineClient, previewMode: Bool = false, recorder: MeetingRecorder = MeetingRecorder(),
+    /// `assistantEngine` is a second connection. A client sends one request at a
+    /// time, so a question on `engine` would hold up the audio being recorded.
+    init(engine: EngineClient, assistantEngine: EngineClient? = nil, previewMode: Bool = false, recorder: MeetingRecorder = MeetingRecorder(),
          manifestURL: URL? = nil) {
         self.engine = engine
+        assistant = MeetingAssistant(engine: assistantEngine ?? engine, previewMode: previewMode)
         self.previewMode = previewMode
         self.recorder = recorder
         if let manifestURL {
@@ -604,6 +608,13 @@ final class MeetingModel: ObservableObject {
         let notes = pendingNotes, summary = pendingSummary
         pendingNotes = nil; pendingSummary = nil; pendingSessionID = nil
         save(sessionID: sessionID, title: nil, notes: notes, summary: summary)
+    }
+
+    /// Waits until everything typed so far is saved, so a question or a draft
+    /// reads the newest words.
+    func settleEdits() async {
+        flushEdits()
+        await saveRequest?.value
     }
 
     func regenerateSummary() {
