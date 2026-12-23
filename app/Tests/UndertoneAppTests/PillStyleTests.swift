@@ -126,6 +126,7 @@ final class PillStyleTests: XCTestCase {
         }
     }
 
+    @MainActor
     private func drainMain() async {
         for _ in 0..<3 {
             await withCheckedContinuation { continuation in
