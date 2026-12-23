@@ -20,6 +20,13 @@ struct WordsScreen: View {
     @State private var contextCorrections: [String: String] = [:]
     /// Empty until the engine answers, and with an engine too old to count.
     @State private var removed: [RemovedKind] = []
+    /// What the nightly review heard, by suggestion. Nil inside means the
+    /// dictation is gone or does not hold the word any more.
+    @State private var sentences: [Int: HeardSentence?] = [:]
+    @State private var lastReview: SpeechReview?
+    @State private var reviewing = false
+    /// False until the engine answers, and with an engine that has no review.
+    @State private var canReview = false
     @State private var newPhrase = ""
     @State private var newText = ""
     @State private var errorMessage: String?
@@ -59,7 +66,8 @@ struct WordsScreen: View {
                         ForEach(removed) { kind in removedRow(kind) }
                     }
                 }
-                section("Fixes it picked up", "From words you corrected after it typed them.") {
+                section("Fixes it picked up", "From words you corrected, and misheard names you said yes to.") {
+                    if canReview { reviewRow }
                     if fixes.isEmpty {
                         emptyRow(model.learnFromCorrections
                                  ? "None yet. Fix a word it typed, and it remembers."
@@ -102,8 +110,11 @@ struct WordsScreen: View {
         }
         .task {
             await load()
+            await loadReview()
             await model.refreshLearnedSuggestions()
         }
+        .task(id: model.learnedSuggestions.map(\.id)) { await loadSentences() }
+        .task(id: reviewing) { await followReview() }
         // Reload when a learn, an Undo or a yes changed the dictionary while
         // this screen is open.
         .onChange(of: model.dictionaryRevision) { _, _ in Task { await load() } }
@@ -114,8 +125,13 @@ struct WordsScreen: View {
     private func question(_ suggestion: LearnedSuggestion) -> some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("You changed \u{201C}\(suggestion.produced)\u{201D} to \u{201C}\(suggestion.replacement)\u{201D}.")
+                Text(suggestion.isFromReview
+                     ? "It wrote \u{201C}\(suggestion.produced)\u{201D}. Did you say \u{201C}\(suggestion.replacement)\u{201D}?"
+                     : "You changed \u{201C}\(suggestion.produced)\u{201D} to \u{201C}\(suggestion.replacement)\u{201D}.")
                     .font(.system(size: 16, weight: .semibold))
+                if suggestion.isFromReview, let sentence = sentences[suggestion.id] {
+                    heardLine(sentence).padding(.vertical, 4)
+                }
                 Text("Write \(suggestion.replacement) from now on?").foregroundStyle(Theme.secondary)
             }
             Spacer(minLength: 12)
@@ -132,6 +148,33 @@ struct WordsScreen: View {
         .padding(.horizontal, 22)
         .padding(.vertical, 16)
         .background(Theme.accentSoft, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func heardLine(_ sentence: HeardSentence?) -> some View {
+        Group {
+            if let sentence {
+                Text("\u{201C}\(sentence.before)\(Text(sentence.heard).fontWeight(.bold))\(sentence.after)\u{201D}")
+                    .font(Theme.reading)
+            } else {
+                Text("The sentence it came from can\u{2019}t be shown.").foregroundStyle(Theme.secondary)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var reviewRow: some View {
+        row {
+            Text(NightlyReview.line(last: lastReview, running: reviewing, enabled: model.nightlyReview))
+                .font(Theme.body)
+                .foregroundStyle(Theme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 12)
+            if reviewing {
+                ProgressView().controlSize(.small)
+            } else {
+                Button("Check now") { checkNow() }.buttonStyle(TextButtonStyle())
+            }
+        }
     }
 
     private func section<Content: View>(_ title: String, _ detail: String,
@@ -225,6 +268,63 @@ struct WordsScreen: View {
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    private func loadReview() async {
+        if model.previewMode {
+            lastReview = PreviewFixtures.lastReview
+            canReview = true
+            return
+        }
+        guard let response = try? await model.engine.request(op: "review.list"),
+              let running = response.running else { return }
+        lastReview = response.lastReview
+        canReview = true
+        reviewing = running
+    }
+
+    private func checkNow() {
+        guard !model.previewMode else {
+            errorMessage = "The preview does not check your dictations."
+            return
+        }
+        Task {
+            do {
+                // It answers the same way when a check is already running.
+                _ = try await model.engine.request(op: "review.now")
+                errorMessage = nil
+                reviewing = true
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    /// While a check runs, asks how it is going, then shows what it found.
+    private func followReview() async {
+        guard reviewing, !model.previewMode else { return }
+        while reviewing {
+            try? await Task.sleep(for: .seconds(3))
+            if Task.isCancelled { return }
+            await loadReview()
+        }
+        // `reviewing` just changed, which cancels this task.
+        Task { await model.refreshLearnedSuggestions() }
+    }
+
+    private func loadSentences() async {
+        for suggestion in model.learnedSuggestions where suggestion.isFromReview && sentences[suggestion.id] == nil {
+            var raw: String?
+            if model.previewMode {
+                raw = PreviewFixtures.reviewedDictation
+            } else if let rowID = suggestion.rowID {
+                raw = (try? await model.engine.request(
+                    op: "speech.removed_row", fields: ["row_id": .number(Double(rowID))]
+                ))?.segmentText
+            }
+            if Task.isCancelled { return }
+            sentences.updateValue(raw.flatMap { HeardSentence.find(suggestion.produced, in: $0) }, forKey: suggestion.id)
         }
     }
 

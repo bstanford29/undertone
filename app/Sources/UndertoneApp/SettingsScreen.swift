@@ -130,6 +130,9 @@ struct SettingsScreen: View {
                detail: "\u{201C}Tuesday, no wait, Wednesday\u{201D} becomes \u{201C}Wednesday\u{201D}. Works on Medium and High.",
                isOn: saved($model.tidySpeech, TidySpeechSetting.key))
         toggle("Learn when I fix a word", isOn: saved($model.learnFromCorrections, CorrectionLearningSetting.key))
+        toggle("Look for misheard names at night",
+               detail: "Reads your dictations on this Mac while it is plugged in and idle, and asks before it changes anything.",
+               isOn: saved($model.nightlyReview, NightlyReviewSetting.key))
         row("Tone in each app") {
             Button(showTones ? "Done" : toneSummary) { showTones.toggle() }
                 .buttonStyle(TextButtonStyle())

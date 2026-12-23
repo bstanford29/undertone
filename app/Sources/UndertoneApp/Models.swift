@@ -44,6 +44,9 @@ struct LearnedSuggestion: Codable, Identifiable, Equatable, Sendable {
         case id, produced, replacement, rowID = "row_id", appBundleID = "app_bundle_id"
         case createdAt = "created_at", reason
     }
+
+    /// Found by the nightly review, not by a fix the person typed.
+    var isFromReview: Bool { reason == "review" }
 }
 
 struct HistoryRow: Codable, Identifiable, Equatable, Sendable {
@@ -371,6 +374,20 @@ struct EngineResponse: Codable, Equatable, Sendable {
     let todos: [MeetingTodo]?
     let answer: MeetingAnswer?
     let catchUp: MeetingCatchUp?
+    let lastReview: SpeechReview?
+    let running: Bool?
+    /// A dictation in pieces from `speech.removed_row`. Transcription answers
+    /// with counts under the same name, so this has to accept any shape.
+    let segments: JSONValue?
+
+    /// The exact raw transcript, put back together from those pieces.
+    var segmentText: String? {
+        guard case .array(let pieces) = segments, !pieces.isEmpty else { return nil }
+        return pieces.map { piece -> String in
+            guard case .object(let fields) = piece, case .string(let text) = fields["text"] else { return "" }
+            return text
+        }.joined()
+    }
 
     enum CodingKeys: String, CodingKey {
         case id, raw, clean, cleanText = "clean_text", rewrite, sttMS = "stt_ms", llmMS = "llm_ms", model, whisper, cleanup
@@ -388,6 +405,7 @@ struct EngineResponse: Codable, Equatable, Sendable {
         case streamTruncated = "stream_truncated", streamInterrupted = "stream_interrupted"
         case liveUnits = "live_units", liveFallback = "live_fallback", liveReleaseMS = "live_release_ms"
         case filename, content, todos, answer, catchUp = "catch_up"
+        case lastReview = "last_review", running, segments
     }
 }
 
