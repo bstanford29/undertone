@@ -94,7 +94,7 @@ struct ThemeSwitchStyle: ToggleStyle {
                 .fill(configuration.isOn ? Theme.accent : Theme.switchOff)
                 .frame(width: 36, height: 21)
                 .overlay(alignment: configuration.isOn ? .trailing : .leading) {
-                    Circle().fill(.white).padding(2)
+                    Circle().fill(configuration.isOn ? Theme.onAccent : .white).padding(2)
                 }
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: configuration.isOn)
                 .frame(minHeight: 30)
