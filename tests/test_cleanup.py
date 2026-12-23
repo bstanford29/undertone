@@ -109,6 +109,35 @@ class CleanupTests(unittest.TestCase):
         self.assertEqual(captured["context"], context)
         self.assertEqual(captured["raw"], "Keep this transcript exactly as it is")
 
+    def test_words_copied_from_the_context_are_cleaned_again_without_it(self):
+        before = "The invoice template is ready and Priya will check the contract before Friday."
+        raw = "can you move the planning call to Thursday and tell the team about the new room"
+        copied = "Can you move the call, the invoice template is ready and Priya will check the contract."
+        good = "Can you move the planning call to Thursday and tell the team about the new room?"
+        context = {"before": before, "after": "", "selected": ""}
+        with self.assertLogs("undertone", "WARNING") as logs, \
+                patch.object(cleanup, "_call_ollama", side_effect=[copied, good]) as call:
+            result = cleanup.clean_result(raw, "medium", {}, cfg(), context=context)
+        self.assertEqual((result["clean_text"], result["guard_fired"]), (good, False))
+        self.assertEqual(len(call.call_args_list[0].args), 6)
+        self.assertEqual(len(call.call_args_list[1].args), 5)  # no context
+        self.assertNotIn("invoice", " ".join(logs.output))
+
+        with patch.object(cleanup, "_stream_ollama", side_effect=lambda *a, **k: iter(copied.split(" "))), \
+                patch.object(cleanup, "_call_ollama", return_value=good):
+            streamed = cleanup.stream_clean_result(raw, "medium", {}, cfg(), context=context)
+        self.assertEqual(streamed["chunks_sent"], 0)
+
+    def test_repeating_the_context_out_loud_is_not_copying(self):
+        before = "Priya will check the contract before Friday."
+        for raw, output in (
+            ("so Priya will um check the contract before Friday okay", "Priya will check the contract before Friday, okay."),
+            ("I said Priya will check the contact before Friday", "I said Priya will check the contract before Friday."),
+            ("send the deck to Sam before Friday", "Send the deck to Sam before Friday."),
+        ):
+            with self.subTest(raw=raw):
+                self.assertFalse(cleanup._context_copied(output, {"before": before}, raw))
+
     def test_context_does_not_change_raw_content_guard_or_accept_unbounded_text(self):
         with patch.object(cleanup, "_call_ollama", return_value="one two three") as call:
             result = cleanup.clean_result(
@@ -602,7 +631,9 @@ class TidySpeechTests(unittest.TestCase):
         heard = "um we uh must um call uh Priya um about uh invoices um and uh send um budget uh today"
         copied = " ".join(["Earlier", "notes", "about", "the", "quarter", "and", "the", "vendor", "list"] * 3)[:-1]
         copied = " ".join(copied.split()[:24]) + "."
-        context = {"before": copied, "after": "", "selected": ""}
+        # The length check alone has to catch this: a run of copied words is
+        # caught earlier, by _context_copied.
+        context = {"before": "Earlier notes.", "after": "", "selected": ""}
 
         def fake_call(system, raw, model, url, keep_alive, context=None, num_ctx=None):
             return copied
