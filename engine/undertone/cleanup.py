@@ -76,6 +76,7 @@ _TIDY_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
 _TIDY_EXAMPLES: tuple[tuple[tuple[str, ...], str, str], ...] = (
     (("um_uh", "opening_so", "repeats"), "um so the the vendor file is uh ready", "The vendor file is ready."),
     (("changed_mind",), "book the room for Monday, no wait, Tuesday at two", "Book the room for Tuesday at two."),
+    (("changed_mind", "you_know"), "ask Priya, I mean Dana, for the report", "Ask Dana for the report."),
     (("changed_mind",), "I was going to, can you resend the invite", "Can you resend the invite?"),
     (("changed_mind", "trailing"), "Let's put the notes in the wiki. Actually, let's email them to the team or something.", "Let's email them to the team."),
     ((), "I mean it, the numbers have to tie out", "I mean it, the numbers have to tie out."),
