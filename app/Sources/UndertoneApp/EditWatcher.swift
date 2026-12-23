@@ -144,7 +144,7 @@ final class EditWatcher {
             var lostSince: ContinuousClock.Instant?
             // Sending the message right after a fix clears the field before the
             // edit had time to settle. Two equal reads are enough then.
-            func settleFinishedEdit() {
+            @MainActor func settleFinishedEdit() {
                 guard let stableEdit, stableReads >= 2, let baseline else { return }
                 _ = self.settle(stableEdit, receipt: baseline, knownTerms: knownTerms, onCandidate: onCandidate)
             }

@@ -194,9 +194,9 @@ final class CorrectionWatcherTests: XCTestCase {
                                 target: target, produced: "Please call Nora")
         XCTAssertTrue(outside.isEmpty)
         let fixedLater = await run([field("Before: Please call Nora after"), field("Changed: Please call Nora after", newElement: true),
-                                    field("Changed: Please call Zelvoriax after", newElement: true)],
+                                    field("Changed: Please call Norvah after", newElement: true)],
                                    target: target, produced: "Please call Nora")
-        XCTAssertEqual(fixedLater.first?.replacement, "Zelvoriax")
+        XCTAssertEqual(fixedLater.first?.replacement, "Norvah")
         XCTAssertEqual(fixedLater.count, 1)
     }
 
