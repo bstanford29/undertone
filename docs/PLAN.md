@@ -80,7 +80,7 @@ Text insertion buffers until the final result by default (`stream_insert: false`
 | Last transcript back, copy raw or cleaned, undo AI edit | Menu items and hotkeys: ⌥⇧V insert again, ⌥⇧Z undo AI edit, ⌥⇧C copy last | 3 |
 | History window | Search, filter by app and date, Raw / Cleaned / Diff tabs, audio playback, insert again, copy, add words to dictionary, delete | 3 |
 | Personal dictionary | `terms` fed to whisper initial_prompt (cap ~180 tokens, recent first) and the cleanup prompt; `replacements` applied after cleanup as plain substitution | 1 done |
-| Auto-learned dictionary | Watch the focused field ~20 s after insert; if a produced word was changed to a capitalized or unknown word, queue a suggestion. Inbox card: Add / Ignore / Never ask | 4 |
+| Auto-learned dictionary | Watch the focused field for up to 90 s after insert. The dictated words are found again among other text; a changed word that is a name, or that the spell checker does not know, is learned, an ordinary lookalike becomes a suggestion, and rewording is ignored. Electron apps are asked for their text field only while the watch runs. Inbox card: Add / Ignore / Never ask | 4 |
 | Screen harvest | Before transcribing, read proper nouns from the focused window via AX and add to that dictation's vocabulary only | 4 |
 | Snippets | Dictionary replacements. Rich text later | 1 done |
 | Tone per app | System prompt variant keyed by bundle id. Neutral for Codex, Claude, Ghostty. Casual for Messages. Formal for Mail | 3 |

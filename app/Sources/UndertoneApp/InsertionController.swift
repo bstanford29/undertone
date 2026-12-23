@@ -75,6 +75,11 @@ enum StreamInsertion {
 }
 
 final class InsertionController {
+    /// The app asked to show its text fields while a correction is watched for.
+    @MainActor var appReadForCorrections: AXUIElement?
+
+    @MainActor init() {}
+
     @MainActor private var deliveryInFlight = false
     /// Apps confirmed to report a trustworthy AX success for plain dictation,
     /// so it is worth trying `kAXSelectedText` before falling back to typed

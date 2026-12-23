@@ -50,6 +50,8 @@ struct LearningCandidate: Equatable, Sendable {
     let produced: String
     let replacement: String
     let reason: String
+    /// False when the word could be plain rewording, so the user is asked first.
+    var automatic = true
 }
 
 @MainActor
@@ -86,18 +88,22 @@ final class EditWatcher {
     private let interval: Duration
     private let duration: Duration
     private let stability: Duration
+    private let recovery: Duration
 
     init(inserter: any CorrectionFieldReading, interval: Duration = .milliseconds(500),
-         duration: Duration = .seconds(20), stability: Duration = .seconds(1)) {
+         duration: Duration = .seconds(90), stability: Duration = .seconds(1),
+         recovery: Duration = .seconds(8)) {
         self.inserter = inserter
         self.interval = interval
         self.duration = duration
         self.stability = stability
+        self.recovery = recovery
     }
 
     func cancel() {
         task?.cancel()
         task = nil
+        inserter.endReading()
     }
 
     func start(
@@ -109,8 +115,11 @@ final class EditWatcher {
         let initialReceipt = target.element == nil ? nil : InsertionReceipt.make(rowID: rowID, produced: produced, target: target)
         let originalAnchor = inserter.correctionAnchor(for: target)
         Self.logger.notice("correction identity: row=\(rowID, privacy: .public) anchor_available=\(originalAnchor != nil, privacy: .public)")
+        inserter.beginReading(target)
         task = Task { [weak self] in
             guard let self else { return }
+            // A cancelled watch was ended by `cancel`, and a new one may be reading.
+            defer { if !Task.isCancelled { self.inserter.endReading() } }
             guard !Task.isCancelled else {
                 self.log("watch_cancelled", rowID: rowID)
                 return
@@ -120,9 +129,10 @@ final class EditWatcher {
                 return
             }
             let deadline = startedAt + self.duration
-            // A missing initial snapshot may only be recovered from exact,
-            // unedited whole-field output during this short startup window.
-            let recoveryDeadline = min(deadline, startedAt + .seconds(2))
+            // A missing initial snapshot may only be recovered during this
+            // startup window. Chromium apps need over two seconds to build
+            // their accessibility tree after the first request for it.
+            let recoveryDeadline = min(deadline, startedAt + self.recovery)
             var baseline = initialReceipt
             var watchedTarget = target
             var lastObservedValue = initialReceipt?.expectedValue
@@ -133,6 +143,15 @@ final class EditWatcher {
             var stableEdit: String?
             var rejectionLogged = false
             var stableSince = ContinuousClock.now
+            var stableReads = 0
+            var ignoredEdit: String?
+            var lostSince: ContinuousClock.Instant?
+            // Sending the message right after a fix clears the field before the
+            // edit had time to settle. Two equal reads are enough then.
+            @MainActor func settleFinishedEdit() {
+                guard let stableEdit, stableReads >= 2, let baseline else { return }
+                _ = self.settle(stableEdit, receipt: baseline, knownTerms: knownTerms, onCandidate: onCandidate)
+            }
             while !Task.isCancelled && ContinuousClock.now < deadline {
                 try? await Task.sleep(for: self.interval)
                 guard !Task.isCancelled else {
@@ -153,24 +172,35 @@ final class EditWatcher {
                 }
                 guard ContinuousClock.now < deadline else { break }
                 let sameElement = watchedTarget.element.map { CFEqual($0, element) } ?? false
-                let sameEditor = anchor.map { prior in observation.anchor.map(prior.matches) ?? false } ?? false
+                // The dictated words themselves, found among any other text.
+                let found = EditedSpan.find(produced: produced, in: value)
+                // Terminals and chat apps rename their window at any time. The
+                // title does not matter while the dictated words are there.
+                let sameEditor = anchor.map { prior in
+                    observation.anchor.map {
+                        prior.matches($0) || (found != nil && prior.matchesIgnoringTitle($0))
+                    } ?? false
+                } ?? false
                 // When the original reference vanished before the first poll,
                 // exact unedited output can establish the insertion's field.
                 let confirmedInitialValue = isFirstObservation && ContinuousClock.now < recoveryDeadline
-                    && (value == baseline?.expectedValue || (!produced.isEmpty && value == produced))
+                    && (value == baseline?.expectedValue || Self.isOnly(produced, in: value)
+                        || (target.element == nil && (found?.kept ?? 0) >= 3))
                 let canEstablishInitialField = confirmedInitialValue && anchor == nil
                     && (target.element == nil || self.inserter.correctionReferenceIsRetired(target))
                 // Geometry can be reused by another chat. Require unchanged
                 // readback or a narrow correction with at least two unchanged
                 // words as textual continuity before adopting a new reference.
                 let continuousRebind = sameEditor && (
-                    (confirmedInitialValue && value == produced) || lastObservedValue.map {
+                    found != nil || (confirmedInitialValue && Self.isOnly(produced, in: value)) || lastObservedValue.map {
                         Self.hasRebindContinuity(previous: $0, current: value)
                     } == true)
                 if let anchor, let observedAnchor = observation.anchor,
                    (sameElement || anchor.hasSameLocation(as: observedAnchor)),
-                   !anchor.hasSameContext(as: observedAnchor) {
+                   !anchor.hasSameContext(as: observedAnchor),
+                   found == nil || !anchor.hasSameContextIgnoringTitle(as: observedAnchor) {
                     self.log("watch_ended_context_changed", rowID: rowID)
+                    settleFinishedEdit()
                     return
                 }
                 if !sameElement && sameEditor && !continuousRebind {
@@ -187,12 +217,13 @@ final class EditWatcher {
                     continue
                 }
                 if baseline == nil {
-                    guard confirmedInitialValue, value == produced else {
+                    guard confirmedInitialValue else {
                         self.log("snapshot_recovery_rejected", rowID: rowID)
                         return
                     }
                     baseline = InsertionReceipt(rowID: rowID, target: observation.target, produced: produced,
-                                                expectedValue: produced,
+                                                // Some editors end every field with a line break.
+                                                expectedValue: Self.isOnly(produced, in: value) ? value : produced,
                                                 insertedRange: CFRange(location: 0, length: produced.utf16.count),
                                                 appBundleID: appBundleID)
                     self.log("snapshot_recovered", rowID: rowID)
@@ -218,50 +249,51 @@ final class EditWatcher {
                 if paused { self.log("watch_resumed", rowID: rowID); paused = false }
                 if receipt.expectedValue == produced, value != produced, value == target.value {
                     self.log("field_cleared", rowID: rowID)
+                    settleFinishedEdit()
                     return
                 }
-                guard let edited = Self.isolatedEditedSpan(expected: receipt.expectedValue, current: value, range: receipt.insertedRange) else {
-                    if value.isEmpty {
-                        self.log("field_cleared", rowID: receipt.rowID)
-                    } else {
-                        self.log("outside_inserted_span", rowID: receipt.rowID)
-                        self.logBoundaryMismatch(receipt: receipt, current: value)
-                    }
+                // A cleared field can still hold the editor's own line break.
+                if found == nil, value.allSatisfy(\.isNewline) {
+                    self.log("field_cleared", rowID: rowID)
+                    settleFinishedEdit()
                     return
                 }
-                guard edited != receipt.produced else {
+                // Where the text around the dictation is unchanged, it says
+                // which copy of the same words is the dictated one.
+                let anchored = Self.isolatedEditedSpan(expected: receipt.expectedValue, current: value,
+                                                       range: receipt.insertedRange)
+                guard let edited = anchored.map({ EditedSpan.find(produced: produced, in: $0)?.text ?? $0 })
+                    ?? found?.text else {
+                    // Half of an edit can hide the dictated words for a moment.
+                    let since = lostSince ?? .now
+                    lostSince = since
+                    if ContinuousClock.now - since < self.stability * 3 { continue }
+                    self.log("outside_inserted_span", rowID: receipt.rowID)
+                    self.logBoundaryMismatch(receipt: receipt, current: value)
+                    return
+                }
+                lostSince = nil
+                guard edited != receipt.produced, edited != ignoredEdit else {
                     stableEdit = nil
                     continue
                 }
+                if edited == stableEdit { stableReads += 1 }
                 if edited != stableEdit {
                     stableEdit = edited
+                    stableReads = 1
                     stableSince = .now
                     rejectionLogged = false
                     continue
                 }
                 guard ContinuousClock.now - stableSince >= self.stability else { continue }
-                if let candidate = Self.candidate(produced: receipt.produced, replacement: edited, knownTerms: knownTerms) {
-                    if candidate.reason == "unknown" {
-                        let misspelling = NSSpellChecker.shared.checkSpelling(of: candidate.replacement, startingAt: 0)
-                        guard misspelling.location != NSNotFound else {
-                            self.log("spelled_correctly", rowID: receipt.rowID)
-                            return
-                        }
-                    }
-                    self.log("candidate_accepted", rowID: receipt.rowID)
-                    onCandidate(candidate, edited, receipt)
+                switch self.settle(edited, receipt: receipt, knownTerms: knownTerms, onCandidate: onCandidate) {
+                case .reported:
                     return
-                }
-                // A term already in the dictionary is still an accepted edit
-                // for history, but it must not create a suggestion or learning
-                // action. Keep the public candidate classifier's old nil
-                // result for callers that only want new vocabulary.
-                if let knownCandidate = Self.alreadyKnownCandidate(
-                    produced: receipt.produced, replacement: edited, knownTerms: knownTerms
-                ) {
-                    self.log("already_known", rowID: receipt.rowID)
-                    onCandidate(knownCandidate, edited, receipt)
-                    return
+                case .ignored:
+                    ignoredEdit = edited
+                    continue
+                case .notAWordFix:
+                    break
                 }
                 if !rejectionLogged {
                     rejectionLogged = true
@@ -279,6 +311,48 @@ final class EditWatcher {
             }
             if !Task.isCancelled { self.log("watch_expired", rowID: rowID) }
         }
+    }
+
+    /// The dictated text alone, with or without line breaks after it.
+    nonisolated static func isOnly(_ produced: String, in value: String) -> Bool {
+        !produced.isEmpty && value.hasPrefix(produced) && value.dropFirst(produced.count).allSatisfy(\.isNewline)
+    }
+
+    private enum Settlement { case reported, ignored, notAWordFix }
+
+    /// Reports one finished edit, unless it is plain rewording.
+    private func settle(
+        _ edited: String, receipt: InsertionReceipt, knownTerms: Set<String>,
+        onCandidate: (LearningCandidate, String, InsertionReceipt) -> Void
+    ) -> Settlement {
+        if var candidate = Self.candidate(produced: receipt.produced, replacement: edited, knownTerms: knownTerms) {
+            let verdict = CorrectionJudge.verdict(
+                heard: candidate.produced, replacement: candidate.replacement,
+                startsSentence: CorrectionJudge.startsSentence(candidate.replacement, in: edited),
+                isSpelledCorrectly: {
+                    NSSpellChecker.shared.checkSpelling(of: $0, startingAt: 0).location == NSNotFound
+                })
+            guard verdict != .ignore else {
+                log("reworded", rowID: receipt.rowID)
+                return .ignored
+            }
+            candidate.automatic = verdict == .learn
+            log(candidate.automatic ? "candidate_accepted" : "candidate_needs_answer", rowID: receipt.rowID)
+            onCandidate(candidate, edited, receipt)
+            return .reported
+        }
+        // A term already in the dictionary is still an accepted edit for
+        // history, but it must not create a learning action. Keep the public
+        // candidate classifier's old nil result for callers that only want
+        // new vocabulary.
+        if let knownCandidate = Self.alreadyKnownCandidate(
+            produced: receipt.produced, replacement: edited, knownTerms: knownTerms
+        ) {
+            log("already_known", rowID: receipt.rowID)
+            onCandidate(knownCandidate, edited, receipt)
+            return .reported
+        }
+        return .notAWordFix
     }
 
     /// A changed AX object plus an unrelated one-word draft is ambiguous.
