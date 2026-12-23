@@ -372,6 +372,17 @@ class ServerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.engine.dispatch({'op': 'config.update', 'config': {'tidy_speech': 'off'}})
 
+    def test_dictionary_remove_replacement(self):
+        self.engine.dispatch({'op': 'dictionary.replace', 'phrase': 'Addr', 'replacement': '1 Main St'})
+        before = self.engine.dispatch({'op': 'dictionary.list'})
+        self.assertEqual(self.engine.dispatch({'op': 'dictionary.remove_replacement', 'phrase': 'nope'}), before)
+        after = self.engine.dispatch({'op': 'dictionary.remove_replacement', 'phrase': ' addr '})
+        self.assertNotIn('Addr', after['replacements'])
+        self.assertEqual(after['terms'], before['terms'])
+        self.assertEqual(self.engine.dispatch({'op': 'dictionary.list'}), after)
+        with self.assertRaises(ValueError):
+            self.engine.dispatch({'op': 'dictionary.remove_replacement', 'phrase': ' '})
+
     def test_removed_speech_and_the_kinds_to_keep(self):
         row_id = self.engine.dispatch({
             'op': 'history.record', 'raw_text': 'Um, send it Tuesday, no wait, Wednesday',

@@ -150,6 +150,7 @@ fails, audio, rows, and the NDJSON transcript remain available for retry.
 {"id":7,"op":"dictionary.add","term":"Qwen"}
 {"id":8,"op":"dictionary.remove","term":"Qwen"}
 {"id":9,"op":"dictionary.replace","phrase":"btw","replacement":"by the way"}
+{"id":10,"op":"dictionary.remove_replacement","phrase":"btw"}
 ```
 
 `dictionary.add` accepts a non-empty term up to 200 characters. It journals the
@@ -159,7 +160,9 @@ If startup recovery cannot access either local store, the engine remains
 available and retains the journal for a later retry. `dictionary.remove`
 accepts a term up to 200 characters and cancels a matching pending add before
 removing it. `dictionary.replace` accepts a non-empty phrase up to 1,000
-characters and a replacement up to 10,000 characters. Responses contain the
+characters and a replacement up to 10,000 characters.
+`dictionary.remove_replacement` takes that phrase back out, in any case, and
+changes nothing when it is unknown. Responses contain the
 current `terms` and `replacements` maps.
 
 ## History

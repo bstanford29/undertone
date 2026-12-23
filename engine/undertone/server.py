@@ -505,7 +505,8 @@ class Engine:
             return {"config": cfg}
         if op == "dictionary.list":
             return dictionary.load_dictionary()
-        if op in {"dictionary.add", "dictionary.remove", "dictionary.remove_correction", "dictionary.replace"}:
+        if op in {"dictionary.add", "dictionary.remove", "dictionary.remove_correction", "dictionary.replace",
+                  "dictionary.remove_replacement"}:
             if op == "dictionary.add":
                 term = text_field(r, "term", 200).strip()
                 if not term:
@@ -526,6 +527,8 @@ class Engine:
                 phrase = text_field(r, "phrase", 1000).strip()
                 if not phrase:
                     raise ValueError("Phrase is empty")
+                if op == "dictionary.remove_replacement":
+                    return dictionary.remove_replacement(phrase)
                 return dictionary.set_replacement(phrase, text_field(r, "replacement", 10000))
         if op == "transcribe":
             from .audio import load_wav
