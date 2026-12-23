@@ -85,6 +85,23 @@ actor EngineClient {
         try request(op: "meeting.summarize", fields: ["session_id": .string(sessionID)])
     }
 
+    /// The whole transcript as one file's name and text. Nothing is written.
+    func meetingExport(sessionID: String, format: MeetingTranscriptFormat, exact: Bool) throws -> EngineResponse {
+        try request(op: "meeting.export", fields: [
+            "session_id": .string(sessionID), "format": .string(format.rawValue), "exact": .bool(exact),
+        ])
+    }
+
+    func meetingSetTodo(sessionID: String, text: String, done: Bool) throws -> EngineResponse {
+        try request(op: "meeting.todo", fields: [
+            "session_id": .string(sessionID), "text": .string(text), "done": .bool(done),
+        ])
+    }
+
+    func meetingOpenTodos() throws -> EngineResponse {
+        try request(op: "meeting.todos", fields: ["limit": .number(50)])
+    }
+
     /// Each NDJSON request gets one fresh connection. The local server may
     /// close an idle connection after 30 seconds, and keeping a descriptor
     /// across requests can leave the next request writing to a stale socket.

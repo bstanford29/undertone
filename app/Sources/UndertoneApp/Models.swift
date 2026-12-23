@@ -120,6 +120,8 @@ struct MeetingChunkRecord: Codable, Identifiable, Equatable, Sendable {
     let retainedPath: String?
     let sourcePath: String?
     let voiceActivity: Bool?
+    /// The same words without um and uh. An older engine does not send it.
+    let cleanText: String?
 
     var id: Int { seq }
 
@@ -127,11 +129,13 @@ struct MeetingChunkRecord: Codable, Identifiable, Equatable, Sendable {
         case seq, offsetS = "offset_s", durationS = "duration_s", speaker, status, text
         case sttMS = "stt_ms", errorCode = "error_code", retainedPath = "retained_path"
         case sourcePath = "source_path", voiceActivity = "voice_activity"
+        case cleanText = "clean_text"
     }
 
     init(seq: Int, offsetS: Double, durationS: Double, speaker: MeetingSpeaker,
          status: String, text: String?, sttMS: Double?, errorCode: String?,
-         retainedPath: String?, sourcePath: String? = nil, voiceActivity: Bool? = nil) {
+         retainedPath: String?, sourcePath: String? = nil, voiceActivity: Bool? = nil,
+         cleanText: String? = nil) {
         self.seq = seq
         self.offsetS = offsetS
         self.durationS = durationS
@@ -143,6 +147,33 @@ struct MeetingChunkRecord: Codable, Identifiable, Equatable, Sendable {
         self.retainedPath = retainedPath
         self.sourcePath = sourcePath
         self.voiceActivity = voiceActivity
+        self.cleanText = cleanText
+    }
+}
+
+/// Where one filled-in line came from: the typed line it belongs to, if any,
+/// and the transcript chunks that back it.
+struct MeetingNoteLink: Codable, Equatable, Sendable {
+    let section: String
+    let text: String
+    let note: String?
+    let sources: [Int]
+}
+
+/// One action item. The session fields are present only in the list gathered
+/// across meetings.
+struct MeetingTodo: Codable, Equatable, Identifiable, Sendable {
+    let text: String
+    var done: Bool
+    let mine: Bool
+    var sessionID: String?
+    var title: String?
+    var startedAt: Double?
+
+    var id: String { (sessionID ?? "") + "\n" + text }
+
+    enum CodingKeys: String, CodingKey {
+        case text, done, mine, sessionID = "session_id", title, startedAt = "started_at"
     }
 }
 
@@ -163,6 +194,8 @@ struct MeetingSession: Codable, Identifiable, Equatable, Sendable {
     var summaryEdited: Bool?
     var updatedAt: Double?
     var searchText: String?
+    var links: [MeetingNoteLink]?
+    var todos: [MeetingTodo]?
 
     var id: String { sessionID }
 
@@ -170,7 +203,8 @@ struct MeetingSession: Codable, Identifiable, Equatable, Sendable {
          status: String, summary: String? = nil, notePath: String? = nil,
          transcriptPath: String? = nil, chunkCount: Int = 0, chunks: [MeetingChunkRecord]? = nil,
          notes: String? = nil, titleSource: String? = nil, summaryEdited: Bool? = nil,
-         updatedAt: Double? = nil, searchText: String? = nil) {
+         updatedAt: Double? = nil, searchText: String? = nil,
+         links: [MeetingNoteLink]? = nil, todos: [MeetingTodo]? = nil) {
         self.sessionID = sessionID
         self.title = title
         self.startedAt = startedAt
@@ -186,6 +220,8 @@ struct MeetingSession: Codable, Identifiable, Equatable, Sendable {
         self.summaryEdited = summaryEdited
         self.updatedAt = updatedAt
         self.searchText = searchText
+        self.links = links
+        self.todos = todos
     }
 
     enum CodingKeys: String, CodingKey {
@@ -193,6 +229,7 @@ struct MeetingSession: Codable, Identifiable, Equatable, Sendable {
         case status, summary, notePath = "note_path", transcriptPath = "transcript_path"
         case chunkCount = "chunk_count", chunks, notes, titleSource = "title_source"
         case summaryEdited = "summary_edited", updatedAt = "updated_at", searchText = "search_text"
+        case links, todos
     }
 
     init(from decoder: Decoder) throws {
@@ -212,6 +249,8 @@ struct MeetingSession: Codable, Identifiable, Equatable, Sendable {
         summaryEdited = try Self.decodeBoolOrInteger(c, forKey: .summaryEdited)
         updatedAt = try c.decodeIfPresent(Double.self, forKey: .updatedAt)
         searchText = try c.decodeIfPresent(String.self, forKey: .searchText)
+        links = try c.decodeIfPresent([MeetingNoteLink].self, forKey: .links)
+        todos = try c.decodeIfPresent([MeetingTodo].self, forKey: .todos)
     }
 
     /// SQLite stores the edited flag as 0 or 1; a newer engine sends a boolean.
@@ -285,6 +324,10 @@ struct EngineResponse: Codable, Equatable, Sendable {
     let liveUnits: Int?
     let liveFallback: String?
     let liveReleaseMS: Double?
+    /// A finished transcript file: its suggested name and its whole text.
+    let filename: String?
+    let content: String?
+    let todos: [MeetingTodo]?
 
     enum CodingKeys: String, CodingKey {
         case id, raw, clean, cleanText = "clean_text", rewrite, sttMS = "stt_ms", llmMS = "llm_ms", model, whisper, cleanup
@@ -301,6 +344,7 @@ struct EngineResponse: Codable, Equatable, Sendable {
         case chunk, seq, done, chunksSent = "chunks_sent"
         case streamTruncated = "stream_truncated", streamInterrupted = "stream_interrupted"
         case liveUnits = "live_units", liveFallback = "live_fallback", liveReleaseMS = "live_release_ms"
+        case filename, content, todos
     }
 }
 

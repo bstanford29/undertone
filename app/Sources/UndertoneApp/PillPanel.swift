@@ -1274,7 +1274,7 @@ struct FlowBarDockView: View {
                 MeetingPill(layout: meeting, meetings: model.meetings)
                     .place(rect, in: panelSize)
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Recording meeting")
+                    .accessibilityLabel(model.meetings.isPaused ? "Meeting paused" : "Recording meeting")
                     .recordingAccessibility(for: model.ribbonInputs) { model.performRibbonAction(.stop) }
             } else {
                 ribbon(spec, panelSize: panelSize)

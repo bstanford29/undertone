@@ -47,7 +47,8 @@ guessing. End every note with the time of the transcript line it came from, in
 square brackets, copied exactly, such as [04:05]. Never use em dashes. Return
 only the notes."""
 
-MEETING_SUMMARY_PROMPT = """You summarize a local meeting. Return Markdown with exactly these three
+MEETING_SUMMARY_PROMPT = """You summarize a local meeting. Start with one plain sentence that
+says the most important outcome. Then write Markdown with exactly these three
 sections, in this order, with these exact headings:
 
 ## Key points
@@ -459,6 +460,13 @@ class Engine:
             return {"session": self.meetings.update(text_field(r, "session_id", 64), **edits)}
         if op == "meeting.summarize":
             return {"session": self.meetings.summarize_again(text_field(r, "session_id", 64))}
+        if op == "meeting.todo":
+            return {"session": self.meetings.set_todo(
+                text_field(r, "session_id", 64),
+                text_field(r, "text", meeting.MAX_SUMMARY_CHARS), r.get("done"),
+            )}
+        if op == "meeting.todos":
+            return {"todos": self.meetings.open_todos(r.get("limit", meeting.MAX_PAGE_SIZE))}
         if op == "meeting.export":
             return self.meetings.export(
                 text_field(r, "session_id", 64),

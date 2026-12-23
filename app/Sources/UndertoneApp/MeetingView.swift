@@ -1,14 +1,79 @@
 import SwiftUI
 
+/// Colours for the meeting pages. Cyan is you and purple is everyone else, the
+/// same as on the meeting pill.
+enum MeetingPalette {
+    static let accent = dynamic(light: 0x00718A, dark: 0x4FD8F5)
+    static let onAccent = dynamic(light: 0xFFFFFF, dark: 0x06222A)
+    static let others = dynamic(light: 0x6D4FC2, dark: 0xC4A8FF)
+    static let soft = dynamic(light: 0xE3F4F8, dark: 0x12323B)
+    static let fill = dynamic(light: 0xEEF2F3, dark: 0x1F2427)
+    static let line = dynamic(light: 0xE3E8EA, dark: 0x282E32)
+    static let ink = dynamic(light: 0x14191C, dark: 0xECF0F2)
+    static let secondary = dynamic(light: 0x586269, dark: 0x9BA6AD)
+    static let recording = dynamic(light: 0xC9353A, dark: 0xFF6B6B)
+
+    static func speaker(_ speaker: MeetingSpeaker) -> Color { speaker == .me ? accent : others }
+
+    private static func dynamic(light: Int, dark: Int) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let value = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed: CGFloat(value >> 16 & 0xFF) / 255, green: CGFloat(value >> 8 & 0xFF) / 255,
+                           blue: CGFloat(value & 0xFF) / 255, alpha: 1)
+        })
+    }
+}
+
+private struct MeetingPrimaryButton: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(MeetingPalette.onAccent)
+            .padding(.horizontal, 18).frame(minHeight: 34)
+            .background(MeetingPalette.accent, in: Capsule())
+            .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.45)
+    }
+}
+
+private struct MeetingTextButton: ButtonStyle {
+    var color = MeetingPalette.accent
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(color)
+            .frame(minHeight: 30)
+            .contentShape(Rectangle())
+            .opacity(enabled ? (configuration.isPressed ? 0.6 : 1) : 0.45)
+    }
+}
+
+/// The Meetings tab: a list of meetings, and one page per meeting that is a
+/// notepad while it records and finished notes afterwards.
 struct MeetingView: View {
+    enum Tab: String, CaseIterable { case notes = "Notes", transcript = "Transcript" }
+    private enum Editing: Equatable { case none, typed, filled }
+
     @EnvironmentObject private var model: AppModel
-    @State private var startTitle = ""
+    @StateObject private var player = MeetingPlayer()
+    /// Nil shows the list of meetings.
     @State private var selectedSessionID: String?
+    @State private var tab = Tab.notes
     @State private var titleDraft = ""
     @State private var notesDraft = ""
     @State private var summaryDraft = ""
-    @State private var editingSummary = false
+    @State private var editing = Editing.none
     @State private var confirmRegenerate = false
+    @State private var onlyMine = false
+    @State private var openLine: String?
+    @State private var showsLiveWords = true
+    @State private var exactWords = false
+    @State private var transcriptQuery = ""
+    @State private var scrollToChunk: Int?
+    @State private var showsDownload = false
+    @State private var downloadFormat = MeetingTranscriptFormat.text
+    @State private var downloadExact = false
     @FocusState private var searchFocused: Bool
     @FocusState private var titleFocused: Bool
 
@@ -48,7 +113,8 @@ struct MeetingView: View {
     }
 
     private var detailSession: MeetingSession? {
-        Self.resolvedDetailSession(
+        guard selectedSessionID != nil else { return nil }
+        return Self.resolvedDetailSession(
             current: meetings.currentSession,
             selectedSessionID: selectedSessionID,
             canLoadSession: meetings.canLoadSession,
@@ -56,52 +122,50 @@ struct MeetingView: View {
         )
     }
 
-    private var searchQuery: Binding<String> {
-        Binding(get: { meetings.searchQuery }, set: { meetings.searchQuery = $0 })
-    }
-
-    private var selection: Binding<String?> {
-        Binding(get: { selectedSessionID }, set: { open($0) })
+    /// Whether this page is the notepad for a meeting still being captured.
+    private func isLive(_ session: MeetingSession) -> Bool {
+        if model.previewMode { return session.status == "recording" }
+        return session.id == meetings.currentSession?.id && meetings.state.isRecording
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Meeting notes").font(.title2.bold())
-                    Text(statusLabel)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+        ScrollViewReader { scroll in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    problemBanner
+                    if let session = detailSession {
+                        if isLive(session) { livePage(session) } else { finishedPage(session) }
+                    } else if selectedSessionID != nil {
+                        backButton
+                        Text("Opening meeting…").foregroundStyle(MeetingPalette.secondary).padding(.top, 12)
+                    } else {
+                        home
+                    }
                 }
-                Spacer()
-                controls
+                .font(.system(size: 14))
+                .foregroundStyle(MeetingPalette.ink)
+                .frame(maxWidth: 712, alignment: .leading)
+                .padding(.horizontal, 24)
+                .padding(.top, 20)
+                .padding(.bottom, 48)
+                .frame(maxWidth: .infinity)
             }
-            if let message = meetings.errorMessage {
-                Label(message, systemImage: "exclamationmark.triangle")
-                    .font(.caption)
-                    .foregroundStyle(.red)
-            }
-            recordingStatusCard
-            HStack(alignment: .top, spacing: 18) {
-                sessionsPanel
-                detailPanel
+            .onChange(of: scrollToChunk) { _, chunk in
+                guard let chunk else { return }
+                // The transcript has to be laid out before it can scroll.
+                DispatchQueue.main.async {
+                    if let turn = turns.first(where: { $0.chunks.contains { $0.seq == chunk } }) {
+                        withAnimation { scroll.scrollTo("turn-\(turn.id)", anchor: .center) }
+                    }
+                }
             }
         }
-        .padding(22)
-        // Keep the full header and action row visible in the 850x560 preview
-        // window; both content panels already scroll independently.
-        .frame(minWidth: 700, minHeight: 300)
-        .background(searchShortcut)
+        .frame(minWidth: 560, minHeight: 300)
+        .background(findShortcut)
         .task {
             syncSelection()
             await meetings.loadSessions()
-            if selectedSessionID == nil, let current = meetings.currentSession {
-                selectedSessionID = current.id
-            } else if selectedSessionID == nil, meetings.canLoadSession,
-                      !meetings.hasPendingRecovery, let first = meetings.sessions.first {
-                selectedSessionID = first.id
-                await meetings.load(first)
-            }
+            if model.previewMode { showPreviewPage() }
             syncDrafts()
         }
         .onChange(of: model.meetingFocusSessionID) { _, focus in
@@ -111,430 +175,705 @@ struct MeetingView: View {
         .onChange(of: meetings.currentSession?.id) { _, _ in syncSelection() }
         .onChange(of: meetings.canLoadSession) { _, _ in syncSelection() }
         .onChange(of: meetings.needsRecovery) { _, _ in syncSelection() }
-        .onChange(of: detailSession?.id) { _, _ in syncDrafts() }
+        .onChange(of: detailSession?.id) { _, _ in resetPage(); syncDrafts() }
         .onChange(of: detailSession?.title) { _, title in
             if !titleFocused, let title { titleDraft = title }
         }
         .onChange(of: detailSession?.summary) { _, summary in
-            if !editingSummary { summaryDraft = summary ?? "" }
+            if editing != .filled { summaryDraft = summary ?? "" }
         }
-        .onDisappear { meetings.flushEdits() }
+        .onDisappear {
+            meetings.flushEdits()
+            player.stop()
+        }
     }
 
-    // MARK: Recording
+    // MARK: Problems
 
     @ViewBuilder
-    private var controls: some View {
-        if meetings.state == .summarizing {
-            Label("Finalizing meeting notes…", systemImage: "ellipsis.circle")
-                .foregroundStyle(.secondary)
-        } else if model.previewMode && meetings.currentSession?.status == "recording" {
-            Label("Recording fixture", systemImage: "waveform")
-                .foregroundStyle(.secondary)
-        } else if meetings.state.isRecording {
-            Button("End and summarize", role: .destructive) {
-                if !model.previewMode { meetings.stop() }
+    private var problemBanner: some View {
+        if let message = meetings.errorMessage {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Label(message, systemImage: "exclamationmark.triangle")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if meetings.pendingCount > 0 {
+                    Button("Try again") { meetings.retryFailed() }
+                        .buttonStyle(MeetingTextButton())
+                        .disabled(model.previewMode || meetings.state.isBusy)
+                }
+                Button("Dismiss") { meetings.errorMessage = nil }
+                    .buttonStyle(MeetingTextButton(color: MeetingPalette.secondary))
             }
-                .buttonStyle(.borderedProminent)
-                .disabled(model.previewMode || meetings.state != .recording)
-        } else {
-            HStack(spacing: 8) {
-                TextField("Title (optional, auto-named when the meeting ends)", text: $startTitle)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 340)
-                Button("Start meeting notes") { meetings.start(title: startTitle) }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(model.previewMode)
-            }
+            .padding(.horizontal, 16).padding(.vertical, 8)
+            .background(MeetingPalette.fill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .padding(.bottom, 18)
         }
     }
 
-    private var recordingStatusCard: some View {
-        TimelineView(.periodic(from: Date(), by: 1)) { context in
-            HStack(spacing: 16) {
-                Circle()
-                    .fill(recordingStatusColor)
-                    .frame(width: 14, height: 14)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(recordingStatusTitle)
-                        .font(.headline)
-                    HStack(spacing: 8) {
-                        Text(recordingStatusDetail)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        if let elapsed = recordingElapsedLabel(at: context.date) {
-                            Text(elapsed)
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                Spacer(minLength: 12)
-                VStack(alignment: .leading, spacing: 6) {
-                    AudioLevelMeter(label: "Me", level: meetings.microphoneLevel, tint: .blue)
-                    AudioLevelMeter(label: "Others", level: meetings.systemAudioLevel, tint: .cyan)
-                }
-                if meetings.state == .recording {
-                    Button("End") { meetings.stop() }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.red)
-                        .disabled(model.previewMode)
-                }
-            }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(recordingStatusColor.opacity(0.24))
-            }
-        }
-    }
+    // MARK: Home
 
-    // MARK: Meetings list
-
-    private var sessionsPanel: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                TextField("Search meetings", text: searchQuery)
+    private var home: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass").foregroundStyle(MeetingPalette.secondary)
+                TextField("Search your meetings", text: Binding(
+                    get: { meetings.searchQuery }, set: { meetings.searchQuery = $0 }))
                     .textFieldStyle(.plain)
+                    .font(.system(size: 15))
                     .focused($searchFocused)
                 if !meetings.searchQuery.isEmpty {
-                    Button {
-                        meetings.searchQuery = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    Button { meetings.searchQuery = "" } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(MeetingPalette.secondary)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Clear search")
                 }
+                Button("Record now") { meetings.start() }
+                    .buttonStyle(MeetingPrimaryButton())
+                    .disabled(model.previewMode || meetings.state.isBusy || meetings.hasPendingRecovery)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .padding(.bottom, 10)
+            Divider().overlay(MeetingPalette.line)
+
+            if meetings.searchQuery.isEmpty, !meetings.openTodos.isEmpty {
+                heading("You said you would").padding(.top, 28)
+                ForEach(meetings.openTodos) { todo in
+                    todoRow(todo, sessionID: todo.sessionID ?? "", detail: todo.title)
+                }
+            }
 
             if meetings.filteredSessions.isEmpty {
-                Text(meetings.searchQuery.isEmpty
-                     ? "No meetings yet. Start one above."
-                     : "No meetings match that search.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 6)
-                Spacer(minLength: 0)
-            } else {
-                List(selection: selection) {
-                    ForEach(meetings.filteredSessions) { session in
-                        sessionRow(session).tag(session.id)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(meetings.searchQuery.isEmpty ? "No meetings yet" : "No meetings match that search")
+                        .font(.system(size: 16, weight: .semibold))
+                    if meetings.searchQuery.isEmpty {
+                        Text("Undertone offers to record when a call starts. You can also press Record now.")
+                            .foregroundStyle(MeetingPalette.secondary)
                     }
                 }
-                .listStyle(.inset)
-                .scrollContentBackground(.hidden)
-                .disabled(!meetings.canLoadSession)
+                .padding(.top, 32)
+            }
+            ForEach(Self.days(meetings.filteredSessions), id: \.title) { day in
+                heading(day.title).padding(.top, 28)
+                ForEach(day.sessions) { sessionRow($0) }
             }
         }
-        .frame(width: 292, alignment: .topLeading)
-        .frame(maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    /// Meetings under the day they happened, in the order they came.
+    static func days(_ sessions: [MeetingSession], now: Date = Date(),
+                     calendar: Calendar = .current) -> [(title: String, sessions: [MeetingSession])] {
+        var days: [(title: String, sessions: [MeetingSession])] = []
+        for session in sessions {
+            let title = session.status == "recording" ? "Now" : dayTitle(session.startedAt, now: now, calendar: calendar)
+            if let index = days.firstIndex(where: { $0.title == title }) {
+                days[index].sessions.append(session)
+            } else {
+                days.append((title, [session]))
+            }
+        }
+        return days
+    }
+
+    static func dayTitle(_ startedAt: Double, now: Date = Date(), calendar: Calendar = .current) -> String {
+        let date = Date(timeIntervalSince1970: startedAt)
+        if calendar.isDate(date, inSameDayAs: now) { return "Today" }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+           calendar.isDate(date, inSameDayAs: yesterday) { return "Yesterday" }
+        let sameYear = calendar.component(.year, from: date) == calendar.component(.year, from: now)
+        return sameYear ? date.formatted(.dateTime.weekday(.wide).month(.wide).day())
+                        : date.formatted(.dateTime.month(.wide).day().year())
     }
 
     private func sessionRow(_ session: MeetingSession) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Circle()
-                .fill(.red)
-                .frame(width: 7, height: 7)
-                .padding(.top, 5)
-                .opacity(session.status == "recording" ? 1 : 0)
-                .accessibilityHidden(session.status != "recording")
-            VStack(alignment: .leading, spacing: 3) {
-                Text(session.title)
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(1)
-                Text(rowMeta(session))
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                Text(summaryPreview(session))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-        }
-        .padding(.vertical, 3)
-    }
-
-    // MARK: Detail
-
-    @ViewBuilder
-    private var detailPanel: some View {
-        if let session = detailSession {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    titleField
-                    captionLine(session)
-                    notesSection
-                    summarySection(session)
-                    transcriptSection
+        Button { open(session.id) } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                Text(Date(timeIntervalSince1970: session.startedAt).formatted(date: .omitted, time: .shortened))
+                    .font(.system(size: 12).monospacedDigit())
+                    .foregroundStyle(MeetingPalette.secondary)
+                    .frame(width: 76, alignment: .leading)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 7) {
+                        if session.status == "recording" {
+                            Circle().fill(MeetingPalette.recording).frame(width: 7, height: 7)
+                        }
+                        Text(session.title).font(.system(size: 16, weight: .semibold)).lineLimit(1)
+                    }
+                    Text(rowDetail(session))
+                        .foregroundStyle(MeetingPalette.secondary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.trailing, 4)
+                Spacer(minLength: 0)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        } else if selectedSessionID != nil {
-            placeholder("Opening meeting…", detail: "Loading the transcript and notes from this Mac.")
-        } else {
-            placeholder("No meeting selected",
-                        detail: "Pick a meeting on the left, or start a new one.")
+            .padding(.vertical, 9)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!meetings.canLoadSession && session.id != meetings.currentSession?.id)
+    }
+
+    private func rowDetail(_ session: MeetingSession) -> String {
+        if session.status == "recording" { return "Recording" }
+        for block in MeetingSummaryMarkdown.blocks(session.summary ?? "") {
+            switch block {
+            case .bullet(let text), .paragraph(let text):
+                if !MeetingNotesLayout.isNothing(text) { return "\(durationLabel(session)). \(text)" }
+            case .heading: continue
+            }
+        }
+        return "\(durationLabel(session)). No notes yet"
+    }
+
+    // MARK: During the meeting
+
+    private func livePage(_ session: MeetingSession) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 14) {
+                backButton
+                Spacer()
+                recordingClock(session)
+                Button(meetings.isPaused ? "Resume" : "Pause") { meetings.togglePause() }
+                    .buttonStyle(MeetingTextButton(color: MeetingPalette.secondary))
+                    .disabled(meetings.state != .recording)
+                Button("Stop") { meetings.stop() }
+                    .buttonStyle(MeetingPrimaryButton())
+                    .disabled(meetings.state != .recording)
+            }
+            titleField.padding(.top, 14)
+            notesEditor(placeholder: "Jot anything. Undertone fills in the rest.", minHeight: 190)
+                .padding(.top, 12)
+            Divider().overlay(MeetingPalette.line).padding(.top, 16)
+            Button(showsLiveWords ? "Hide live words" : "Show live words") { showsLiveWords.toggle() }
+                .buttonStyle(MeetingTextButton(color: MeetingPalette.secondary))
+                .padding(.top, 6)
+            if showsLiveWords {
+                let recent = Array(MeetingTurn.build(meetings.transcript, exact: false).suffix(6))
+                VStack(alignment: .leading, spacing: 10) {
+                    if recent.isEmpty {
+                        Text("Words appear here every few seconds.").foregroundStyle(MeetingPalette.secondary)
+                    }
+                    ForEach(recent) { turn in
+                        HStack(alignment: .firstTextBaseline, spacing: 0) {
+                            speakerName(turn.speaker).frame(width: 76, alignment: .leading)
+                            Text(turnText(turn, exact: false)).lineSpacing(3)
+                                .foregroundStyle(turn.isWaiting || turn.hasFailed ? MeetingPalette.secondary : MeetingPalette.ink)
+                        }
+                    }
+                }
+                .padding(.top, 6)
+            }
         }
     }
 
-    private func placeholder(_ title: String, detail: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.headline)
-            Text(detail).font(.caption).foregroundStyle(.secondary)
+    private func recordingClock(_ session: MeetingSession) -> some View {
+        TimelineView(.periodic(from: Date(), by: 1)) { context in
+            HStack(spacing: 10) {
+                Circle()
+                    .fill(meetings.isPaused ? MeetingPalette.secondary : MeetingPalette.recording)
+                    .frame(width: 8, height: 8)
+                Text(liveLabel(session, now: context.date))
+                    .font(.system(size: 14, weight: .semibold).monospacedDigit())
+                if !meetings.isPaused {
+                    VStack(alignment: .leading, spacing: 4) {
+                        AudioLevelMeter(label: "Me", level: meetings.microphoneLevel, tint: MeetingPalette.accent)
+                        AudioLevelMeter(label: "Others", level: meetings.systemAudioLevel, tint: MeetingPalette.others)
+                    }
+                }
+            }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func liveLabel(_ session: MeetingSession, now: Date) -> String {
+        switch meetings.state {
+        case .starting: return "Starting"
+        case .stopping: return "Saving audio"
+        default:
+            let start = meetings.recordingStartedAt ?? Date(timeIntervalSince1970: session.startedAt)
+            let elapsed = MeetingClockText.position(meetings.clock(at: now).timeIntervalSince(start))
+            return meetings.isPaused ? "Paused at \(elapsed)" : elapsed
+        }
+    }
+
+    // MARK: After the meeting
+
+    private func finishedPage(_ session: MeetingSession) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            backButton
+            titleField.padding(.top, 6)
+            HStack(spacing: 10) {
+                Text(metaLine(session)).foregroundStyle(MeetingPalette.secondary)
+                Spacer()
+                moreMenu(session)
+            }
+            .padding(.top, 2)
+            tabBar.padding(.top, 14)
+            if showsDownload { downloadPanel.padding(.top, 18) }
+            switch tab {
+            case .notes: notesTab(session)
+            case .transcript: transcriptTab
+            }
+        }
+        .confirmationDialog("Replace the notes you edited?", isPresented: $confirmRegenerate, titleVisibility: .visible) {
+            Button("Write them again", role: .destructive) { regenerate() }
+            Button("Keep mine", role: .cancel) {}
+        } message: {
+            Text("The filled-in lines are written again from the transcript. What you typed stays as it is.")
+        }
+    }
+
+    private var backButton: some View {
+        Button { goHome() } label: { Label("Meetings", systemImage: "chevron.left") }
+            .buttonStyle(MeetingTextButton(color: MeetingPalette.secondary))
     }
 
     private var titleField: some View {
         TextField("Meeting title", text: $titleDraft)
             .textFieldStyle(.plain)
-            .font(.system(size: 24, weight: .semibold, design: .rounded))
+            .font(.system(size: 26, weight: .semibold))
             .focused($titleFocused)
             .onSubmit { commitTitle() }
             .onChange(of: titleFocused) { _, focused in if !focused { commitTitle() } }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(Color.primary.opacity(titleFocused ? 0.07 : 0.0),
-                        in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .stroke(Color.accentColor.opacity(titleFocused ? 0.45 : 0))
-            }
-            .padding(.leading, -8)
     }
 
-    private func captionLine(_ session: MeetingSession) -> some View {
-        HStack(spacing: 7) {
-            Text(startedLabel(session))
-            Text("·")
-            Text(durationLabel(session))
-            Text("·")
-            Label("Processed locally", systemImage: "lock.shield")
-            Spacer(minLength: 8)
-            detailActions(session)
-        }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-    }
-
-    @ViewBuilder
-    private func detailActions(_ session: MeetingSession) -> some View {
-        HStack(spacing: 8) {
-            if meetings.pendingCount > 0 {
-                Button("Retry failed") { meetings.retryFailed() }
-                    .disabled(model.previewMode || meetings.state.isBusy)
+    private func moreMenu(_ session: MeetingSession) -> some View {
+        Menu("Edit") {
+            Button("Edit what you typed") { startEditing(.typed, session) }
+            Button("Edit the filled-in lines") { startEditing(.filled, session) }
+            Divider()
+            Button("Write the notes again") {
+                if session.summaryEdited == true { confirmRegenerate = true } else { regenerate() }
             }
-            Button(session.status == "summary_failed" ? "Retry summary" : "Export to Obsidian") {
-                meetings.exportCurrent()
-            }
-            .disabled(model.previewMode || !meetings.canExportCurrent || session.status == "ended")
-        }
-        .font(.caption)
-    }
-
-    private var notesSection: some View {
-        section("Notes") {
-            EmptyView()
-        } content: {
-            ZStack(alignment: .topLeading) {
-                if notesDraft.isEmpty {
-                    Text("Your notes. These are never rewritten.")
-                        .font(.callout)
-                        .foregroundStyle(.tertiary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 8)
-                        .allowsHitTesting(false)
-                }
-                TextEditor(text: $notesDraft)
-                    .font(.callout)
-                    .scrollContentBackground(.hidden)
-                    .frame(minHeight: 92)
-                    .onChange(of: notesDraft) { _, value in meetings.updateNotes(value) }
+            .disabled(model.previewMode || meetings.state.isBusy)
+            if session.status != "ended" {
+                Button("Save to Obsidian") { meetings.exportCurrent() }
+                    .disabled(model.previewMode || !meetings.canExportCurrent)
             }
         }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
     }
 
-    @ViewBuilder
-    private func summarySection(_ session: MeetingSession) -> some View {
-        section("Summary") {
-            HStack(spacing: 8) {
-                if session.summaryEdited == true && !editingSummary {
-                    Text("Edited by you")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                Button(editingSummary ? "Done" : "Edit") {
-                    if editingSummary {
-                        meetings.updateSummary(summaryDraft)
-                        meetings.flushEdits()
-                    } else {
-                        summaryDraft = session.summary ?? ""
+    private var tabBar: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 22) {
+                ForEach(Tab.allCases, id: \.self) { item in
+                    Button { tab = item } label: {
+                        Text(item.rawValue)
+                            .font(.system(size: 14, weight: tab == item ? .semibold : .regular))
+                            .foregroundStyle(tab == item ? MeetingPalette.ink : MeetingPalette.secondary)
+                            .frame(minHeight: 36)
+                            .overlay(alignment: .bottom) {
+                                Rectangle().fill(tab == item ? MeetingPalette.accent : .clear).frame(height: 2)
+                            }
+                            .contentShape(Rectangle())
                     }
-                    editingSummary.toggle()
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(tab == item ? .isSelected : [])
                 }
-                .font(.caption)
-                Button("Regenerate") {
-                    if session.summaryEdited == true {
-                        confirmRegenerate = true
-                    } else {
-                        editingSummary = false
-                        meetings.regenerateSummary()
-                    }
-                }
-                .font(.caption)
-                .disabled(model.previewMode || meetings.state.isBusy)
-            }
-        } content: {
-            if meetings.state == .summarizing {
-                Label("Summarizing…", systemImage: "ellipsis.circle")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            } else if editingSummary {
-                TextEditor(text: $summaryDraft)
-                    .font(.callout.monospaced())
-                    .scrollContentBackground(.hidden)
-                    .frame(minHeight: 140)
-                    .onChange(of: summaryDraft) { _, value in meetings.updateSummary(value) }
-            } else {
-                summaryBody(session.summary ?? "")
-            }
-        }
-        .confirmationDialog("Replace the summary you edited?",
-                            isPresented: $confirmRegenerate, titleVisibility: .visible) {
-            Button("Regenerate", role: .destructive) {
-                editingSummary = false
-                meetings.regenerateSummary()
-            }
-            Button("Keep mine", role: .cancel) {}
-        } message: {
-            Text("Your edited summary is replaced by a new local summary. Your notes are untouched.")
-        }
-    }
-
-    @ViewBuilder
-    private func summaryBody(_ text: String) -> some View {
-        let blocks = MeetingSummaryMarkdown.blocks(text)
-        if blocks.isEmpty {
-            Text("No summary yet. It is written when the meeting ends.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-        } else {
-            VStack(alignment: .leading, spacing: 7) {
-                ForEach(blocks) { block in
-                    switch block {
-                    case .heading(let heading):
-                        Text(heading)
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.top, 4)
-                    case .bullet(let bullet):
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text("•").foregroundStyle(.secondary)
-                            Text(bullet).font(.callout)
-                        }
-                        .padding(.leading, 2)
-                    case .paragraph(let paragraph):
-                        Text(paragraph).font(.callout)
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private var transcriptSection: some View {
-        section("Transcript") {
-            if meetings.pendingCount > 0 {
-                Text("\(meetings.pendingCount) pending")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            }
-        } content: {
-            LazyVStack(alignment: .leading, spacing: 12) {
-                if meetings.transcript.isEmpty {
-                    Text("No transcript yet. Me and Others appear here every few seconds.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(meetings.transcript.sorted {
-                    $0.offsetS == $1.offsetS ? $0.seq < $1.seq : $0.offsetS < $1.offsetS
-                }) { line in
-                    HStack(alignment: .top, spacing: 10) {
-                        Text(line.speaker == .me ? "Me" : "Others")
-                            .font(.caption.bold())
-                            .foregroundStyle(line.speaker == .me ? .blue : .secondary)
-                            .frame(width: 52, alignment: .leading)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(line.text ?? (line.status == "pending" ? "Transcribing…" : "Audio retained; transcription failed."))
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            Text("\(timestamp(line.offsetS)) · \(line.status)")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func section<Accessory: View, Content: View>(
-        _ title: String,
-        @ViewBuilder accessory: () -> Accessory,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Text(title.uppercased())
-                    .font(.caption2.weight(.semibold))
-                    .tracking(1.2)
-                    .foregroundStyle(.secondary)
                 Spacer()
-                accessory()
+                Button {
+                    showsDownload.toggle()
+                    meetings.clearDownload()
+                } label: { Label("Download transcript", systemImage: "arrow.down.to.line") }
+                    .buttonStyle(MeetingTextButton())
+                    .disabled(turns.isEmpty)
             }
-            content()
+            Divider().overlay(MeetingPalette.line)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.primary.opacity(0.055),
-                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
-    /// Command-F focuses the search field while this screen is showing.
-    private var searchShortcut: some View {
-        Button("Search meetings") { searchFocused = true }
-            .keyboardShortcut("f", modifiers: .command)
-            .opacity(0)
-            .frame(width: 0, height: 0)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+    // MARK: Notes
+
+    @ViewBuilder
+    private func notesTab(_ session: MeetingSession) -> some View {
+        let todos = session.todos ?? []
+        let layout = MeetingNotesLayout.build(notes: session.notes ?? "", summary: session.summary ?? "",
+                                              links: session.links ?? [], showsTodos: session.todos != nil)
+        VStack(alignment: .leading, spacing: 0) {
+            if editing != .none {
+                editorPanel
+            } else if meetings.state == .summarizing, session.id == meetings.currentSession?.id {
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text("Writing your notes on this Mac…").foregroundStyle(MeetingPalette.secondary)
+                }
+                .padding(.top, 24)
+                typedOnly(session)
+            } else {
+                if (session.summary ?? "").isEmpty { unfinished(session) }
+                ForEach(Array(layout.lead.enumerated()), id: \.offset) { _, text in
+                    Text(text).font(.system(size: 19)).lineSpacing(5).textSelection(.enabled).padding(.top, 24)
+                }
+                if !todos.isEmpty, !onlyMine {
+                    heading("To do").padding(.top, 28)
+                    ForEach(todos) { todoRow($0, sessionID: session.id, detail: nil) }
+                }
+                if !layout.blocks.isEmpty {
+                    HStack {
+                        heading("Notes")
+                        Spacer()
+                        if layout.blocks.contains(where: { !$0.typed.isEmpty }), layout.blocks.contains(where: { !$0.lines.isEmpty }) {
+                            Button(onlyMine ? "Show everything" : "Show only mine") { onlyMine.toggle() }
+                                .buttonStyle(MeetingTextButton())
+                        }
+                    }
+                    .padding(.top, 28)
+                    ForEach(Array(layout.blocks.enumerated()), id: \.offset) { index, block in
+                        if !onlyMine || !block.typed.isEmpty { notesBlock(block, index: index) }
+                    }
+                }
+            }
+        }
     }
 
-    // MARK: Actions
+    @ViewBuilder
+    private func typedOnly(_ session: MeetingSession) -> some View {
+        if let notes = session.notes, !notes.isEmpty {
+            Text(notes).font(.system(size: 16, weight: .semibold)).lineSpacing(5).padding(.top, 18)
+        }
+    }
 
-    private func open(_ sessionID: String?) {
+    private func unfinished(_ session: MeetingSession) -> some View {
+        HStack(spacing: 14) {
+            Text("The notes for this meeting have not been written yet.")
+                .foregroundStyle(MeetingPalette.secondary)
+            Button("Write them now") { meetings.exportCurrent() }
+                .buttonStyle(MeetingTextButton())
+                .disabled(model.previewMode || !meetings.canExportCurrent)
+        }
+        .padding(.top, 24)
+    }
+
+    private func notesBlock(_ block: MeetingNotesLayout.Block, index: Int) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let title = block.heading {
+                Text(title).font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(MeetingPalette.secondary).padding(.top, 6)
+            }
+            ForEach(Array(block.typed.enumerated()), id: \.offset) { _, line in
+                Text(line).font(.system(size: 16, weight: .semibold)).textSelection(.enabled)
+            }
+            if !onlyMine {
+                ForEach(Array(block.lines.enumerated()), id: \.offset) { lineIndex, line in
+                    filledLine(line, id: "\(index)-\(lineIndex)")
+                }
+            }
+        }
+        .padding(.vertical, 8)
+    }
+
+    @ViewBuilder
+    private func filledLine(_ line: MeetingNotesLayout.Line, id: String) -> some View {
+        let chunks = line.sources.compactMap { seq in meetings.transcript.first { $0.seq == seq } }
+        if chunks.isEmpty {
+            Text(line.text).font(.system(size: 16)).lineSpacing(4).textSelection(.enabled).padding(.vertical, 4)
+        } else {
+            Button { player.stop(); openLine = openLine == id ? nil : id } label: {
+                Text(line.text).font(.system(size: 16)).lineSpacing(4)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Show where this came from")
+            .accessibilityHint("Shows where this came from")
+            if openLine == id {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(chunks) { chunk in
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 5) {
+                                speakerName(chunk.speaker)
+                                Text("at \(MeetingClockText.position(chunk.offsetS))")
+                                    .foregroundStyle(MeetingPalette.secondary)
+                            }
+                            .font(.system(size: 13))
+                            Text("\u{201C}\(MeetingTurn.words(chunk, exact: false))\u{201D}")
+                                .font(.system(size: 15)).lineSpacing(3).textSelection(.enabled)
+                        }
+                    }
+                    HStack(spacing: 20) {
+                        playButton(id: "line-\(id)", chunks: chunks)
+                        Button("See it in the transcript") {
+                            transcriptQuery = ""
+                            tab = .transcript
+                            scrollToChunk = nil
+                            let target = chunks[0].seq
+                            DispatchQueue.main.async { scrollToChunk = target }
+                        }
+                        .buttonStyle(MeetingTextButton())
+                    }
+                    playerProblem
+                }
+                .padding(.horizontal, 18).padding(.top, 14).padding(.bottom, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(MeetingPalette.fill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .padding(.bottom, 8)
+            }
+        }
+    }
+
+    private func todoRow(_ todo: MeetingTodo, sessionID: String, detail: String?) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Button { meetings.setTodo(sessionID: sessionID, text: todo.text, done: !todo.done) } label: {
+                Image(systemName: todo.done ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 17))
+                    .foregroundStyle(todo.done ? MeetingPalette.accent : MeetingPalette.secondary)
+                    .frame(width: 24, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(todo.text)
+            .accessibilityValue(todo.done ? "Done" : "Not done")
+            VStack(alignment: .leading, spacing: 1) {
+                Text(todo.text)
+                    .font(.system(size: 16))
+                    .strikethrough(todo.done)
+                    .foregroundStyle(todo.done ? MeetingPalette.secondary : MeetingPalette.ink)
+                    .textSelection(.enabled)
+                    .accessibilityHidden(true)
+                if let detail {
+                    Button(detail) { open(sessionID) }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 13))
+                        .foregroundStyle(MeetingPalette.secondary)
+                        .disabled(!meetings.canLoadSession)
+                }
+            }
+        }
+        .padding(.vertical, 3)
+    }
+
+    // MARK: Editing
+
+    private var editorPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                heading(editing == .typed ? "What you typed" : "Filled-in lines")
+                Spacer()
+                Button("Done") { finishEditing() }.buttonStyle(MeetingPrimaryButton())
+            }
+            if editing == .typed {
+                notesEditor(placeholder: "Your own words. Undertone never rewrites them.", minHeight: 260)
+            } else {
+                TextEditor(text: $summaryDraft)
+                    .font(.system(size: 14, design: .monospaced))
+                    .scrollContentBackground(.hidden)
+                    .frame(minHeight: 320)
+                    .onChange(of: summaryDraft) { _, value in
+                        if editing == .filled { meetings.updateSummary(value) }
+                    }
+            }
+        }
+        .padding(.top, 24)
+    }
+
+    private func notesEditor(placeholder: String, minHeight: CGFloat) -> some View {
+        ZStack(alignment: .topLeading) {
+            if notesDraft.isEmpty {
+                Text(placeholder)
+                    .foregroundStyle(MeetingPalette.secondary)
+                    .padding(.leading, 5)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            TextEditor(text: $notesDraft)
+                .scrollContentBackground(.hidden)
+                .lineSpacing(6)
+                .frame(minHeight: minHeight)
+                .accessibilityLabel("Your notes")
+                .onChange(of: notesDraft) { _, value in meetings.updateNotes(value) }
+        }
+        .font(.system(size: 17))
+    }
+
+    private func startEditing(_ target: Editing, _ session: MeetingSession) {
+        tab = .notes
+        notesDraft = session.notes ?? ""
+        summaryDraft = session.summary ?? ""
+        editing = target
+    }
+
+    private func finishEditing() {
+        meetings.flushEdits()
+        editing = .none
+    }
+
+    private func regenerate() {
+        editing = .none
+        tab = .notes
+        meetings.regenerateSummary()
+    }
+
+    // MARK: Transcript
+
+    private var turns: [MeetingTurn] { MeetingTurn.build(meetings.transcript, exact: exactWords) }
+
+    private var transcriptTab: some View {
+        let shown = MeetingTurn.matching(turns, query: transcriptQuery, exact: exactWords)
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass").foregroundStyle(MeetingPalette.secondary)
+                TextField("Find in this transcript", text: $transcriptQuery)
+                    .textFieldStyle(.plain)
+                    .focused($searchFocused)
+                Button(exactWords ? "Hide ums" : "Show every word") { exactWords.toggle() }
+                    .buttonStyle(MeetingTextButton())
+            }
+            .padding(.top, 14)
+            playerProblem
+            if shown.isEmpty {
+                Text(transcriptQuery.isEmpty ? "Nothing was said in this recording." : "Nothing matches that.")
+                    .foregroundStyle(MeetingPalette.secondary)
+                    .padding(.top, 18)
+            }
+            LazyVStack(alignment: .leading, spacing: 16) {
+                ForEach(shown) { turn in
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 8) {
+                            speakerName(turn.speaker)
+                            Text(MeetingClockText.position(turn.start))
+                                .monospacedDigit().foregroundStyle(MeetingPalette.secondary)
+                            playButton(id: "turn-\(turn.id)", chunks: turn.chunks)
+                        }
+                        .font(.system(size: 13))
+                        Text(turnText(turn, exact: exactWords))
+                            .font(.system(size: 16)).lineSpacing(4).textSelection(.enabled)
+                            .foregroundStyle(turn.isWaiting || turn.hasFailed ? MeetingPalette.secondary : MeetingPalette.ink)
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(turn.chunks.contains { $0.seq == scrollToChunk } ? MeetingPalette.soft : .clear,
+                                in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .padding(.horizontal, -12)
+                    .id("turn-\(turn.id)")
+                }
+            }
+            .padding(.top, 16)
+        }
+    }
+
+    private func turnText(_ turn: MeetingTurn, exact: Bool) -> String {
+        if turn.isWaiting { return "Writing this down…" }
+        if turn.hasFailed { return "The audio is saved, but these words could not be written down." }
+        return turn.text(exact: exact)
+    }
+
+    private func speakerName(_ speaker: MeetingSpeaker) -> some View {
+        Text(speaker == .me ? "Me" : "Others")
+            .fontWeight(.semibold)
+            .foregroundStyle(MeetingPalette.speaker(speaker))
+    }
+
+    private func playButton(id: String, chunks: [MeetingChunkRecord]) -> some View {
+        let playing = player.playingID == id
+        return Button { player.toggle(id: id, chunks: chunks) } label: {
+            Label(playing ? "Stop" : "Play", systemImage: playing ? "stop.fill" : "play.fill")
+        }
+        .buttonStyle(MeetingTextButton())
+        .disabled(meetings.state.isRecording)
+    }
+
+    @ViewBuilder
+    private var playerProblem: some View {
+        if let problem = player.problem {
+            Text(problem).font(.system(size: 13)).foregroundStyle(MeetingPalette.secondary)
+        }
+    }
+
+    // MARK: Download
+
+    private var downloadPanel: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Download transcript").font(.system(size: 14, weight: .semibold))
+            HStack(spacing: 16) {
+                Picker("File type", selection: $downloadFormat) {
+                    ForEach(MeetingTranscriptFormat.allCases) { Text($0.label).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                Toggle("Keep every um and uh", isOn: $downloadExact)
+                Spacer(minLength: 0)
+                Button("Download") {
+                    Task { await meetings.downloadTranscript(format: downloadFormat, exact: downloadExact) }
+                }
+                .buttonStyle(MeetingPrimaryButton())
+                .disabled(meetings.download == .saving)
+            }
+            HStack(spacing: 14) {
+                switch meetings.download {
+                case .idle: Text(downloadFormat.detail)
+                case .saving: Text("Saving…")
+                case .failed(let message): Text(message)
+                case .saved(let url):
+                    Text("Saved to Downloads as \(url.lastPathComponent)")
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                        .buttonStyle(MeetingTextButton())
+                }
+            }
+            .font(.system(size: 13))
+            .foregroundStyle(MeetingPalette.secondary)
+        }
+        .padding(.horizontal, 20).padding(.vertical, 16)
+        .background(MeetingPalette.fill, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .onChange(of: downloadFormat) { _, _ in meetings.clearDownload() }
+        .onChange(of: downloadExact) { _, _ in meetings.clearDownload() }
+    }
+
+    // MARK: Moving around
+
+    private func heading(_ text: String) -> some View {
+        Text(text).font(.system(size: 14, weight: .semibold)).foregroundStyle(MeetingPalette.secondary)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    /// Command-F goes to whichever search field is showing.
+    private var findShortcut: some View {
+        Button("Find") {
+            if let session = detailSession, !isLive(session) { tab = .transcript }
+            DispatchQueue.main.async { searchFocused = true }
+        }
+        .keyboardShortcut("f", modifiers: .command)
+        .opacity(0)
+        .frame(width: 0, height: 0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func goHome() {
+        commitTitle()
+        meetings.flushEdits()
+        resetPage()
+        selectedSessionID = nil
+        Task { await meetings.loadSessions() }
+    }
+
+    private func open(_ sessionID: String) {
         guard selectedSessionID != sessionID else { return }
         meetings.flushEdits()
-        editingSummary = false
         selectedSessionID = sessionID
-        guard let sessionID, let session = meetings.sessions.first(where: { $0.id == sessionID }) else { return }
+        guard meetings.canLoadSession,
+              let session = meetings.sessions.first(where: { $0.id == sessionID }) else { return }
         Task { await meetings.load(session) }
     }
 
+    private func resetPage() {
+        player.stop()
+        meetings.clearDownload()
+        tab = .notes
+        editing = .none
+        onlyMine = false
+        openLine = nil
+        transcriptQuery = ""
+        scrollToChunk = nil
+        showsDownload = false
+    }
+
     private func commitTitle() {
-        let trimmed = titleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let session = detailSession else { return }
+        let trimmed = titleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             titleDraft = session.title
             return
@@ -554,11 +893,12 @@ struct MeetingView: View {
         return focus
     }
 
-    /// Moves the list selection to the session Open Meetings asked for, or to
-    /// the active session while switching is blocked. Drafts follow through
-    /// `onChange(of: detailSession?.id)`, so typing is never overwritten here.
+    /// Opens the session Open Meetings asked for, or the active session while
+    /// switching is blocked. On the list with nothing forcing a page, the list
+    /// stays: a meeting that finishes in the background does not take over.
     private func syncSelection() {
         let focus = Self.acceptFocus(model: model)
+        if focus == nil, selectedSessionID == nil, meetings.canLoadSession, !meetings.needsRecovery { return }
         let targetID = Self.syncedSelectionID(
             selectedSessionID: selectedSessionID,
             focusSessionID: focus,
@@ -568,12 +908,14 @@ struct MeetingView: View {
         )
         guard let targetID, selectedSessionID != targetID else { return }
         meetings.flushEdits()
-        editingSummary = false
         selectedSessionID = targetID
-        if meetings.currentSession?.id != targetID,
-           meetings.canLoadSession,
-           let session = meetings.sessions.first(where: { $0.id == targetID }) {
-            Task { await meetings.load(session) }
+        guard meetings.currentSession?.id != targetID, meetings.canLoadSession else { return }
+        Task {
+            // Opened from elsewhere, the list may not be loaded yet.
+            if !meetings.sessions.contains(where: { $0.id == targetID }) { await meetings.loadSessions() }
+            guard selectedSessionID == targetID,
+                  let session = meetings.sessions.first(where: { $0.id == targetID }) else { return }
+            await meetings.load(session)
         }
     }
 
@@ -582,114 +924,41 @@ struct MeetingView: View {
         titleDraft = session.title
         notesDraft = session.notes ?? ""
         summaryDraft = session.summary ?? ""
-        editingSummary = false
+    }
+
+    /// Preview only: `--meeting live|notes|source|transcript|download` opens
+    /// one page, so each can be captured in light and dark.
+    private func showPreviewPage() {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "--meeting"), arguments.indices.contains(index + 1) else { return }
+        let page = arguments[index + 1]
+        open(page == "live" ? "preview-sprint-plan" : "preview-quarterly")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            switch page {
+            case "source": openLine = "0-0"
+            case "transcript": tab = .transcript
+            case "download": showsDownload = true
+            default: break
+            }
+        }
     }
 
     // MARK: Labels
 
-    private var statusLabel: String {
-        switch meetings.state {
-        case .idle: return meetings.currentSession.map { meetingStatusLabel($0.status) } ?? "Ready"
-        case .starting: return "Preparing capture…"
-        case .recording: return "Recording locally · \(meetings.pendingCount) pending"
-        case .stopping: return "Flushing audio and waiting for transcription…"
-        case .summarizing: return "Writing meeting summary…"
-        case .error(let message): return message
-        }
-    }
-
-    private var recordingStatusTitle: String {
-        switch meetings.state {
-        case .starting: return "Preparing local capture"
-        case .recording: return "Recording meeting"
-        case .stopping: return "Flushing audio"
-        case .summarizing: return "Writing meeting notes"
-        case .error: return "Meeting needs attention"
-        case .idle:
-            return meetings.currentSession?.status == "recording" ? "Recording fixture" : "Ready to record"
-        }
-    }
-
-    private var recordingStatusDetail: String {
-        switch meetings.state {
-        case .starting: return "Starting microphone and system audio…"
-        case .recording: return "Me and Others are captured locally."
-        case .stopping: return "Saving every retained audio chunk…"
-        case .summarizing: return "The local transcript is being summarized."
-        case .error: return meetings.errorMessage ?? "Review the Meetings page for recovery actions."
-        case .idle:
-            return meetings.currentSession?.status == "recording"
-                ? "Preview data only. No microphone or engine calls."
-                : "Start from this page or the menu bar."
-        }
-    }
-
-    private var recordingStatusColor: Color {
-        switch meetings.state {
-        case .error: return .orange
-        case .starting, .recording: return .red
-        case .stopping, .summarizing: return .blue
-        case .idle: return meetings.currentSession?.status == "recording" ? .red : .secondary
-        }
-    }
-
-    private func recordingElapsedLabel(at date: Date) -> String? {
-        switch meetings.state {
-        case .starting: return "starting"
-        case .stopping, .summarizing: return "finishing"
-        case .recording:
-            guard let started = meetings.recordingStartedAt else { return nil }
-            let seconds = max(0, Int(date.timeIntervalSince(started)))
-            return String(format: "%02d:%02d", seconds / 60, seconds % 60)
-        case .idle where model.previewMode && meetings.currentSession?.status == "recording":
-            guard let started = meetings.currentSession.map({ Date(timeIntervalSince1970: $0.startedAt) }) else { return nil }
-            let seconds = max(0, Int(date.timeIntervalSince(started)))
-            return String(format: "%02d:%02d", seconds / 60, seconds % 60)
-        default: return nil
-        }
-    }
-
-    private func rowMeta(_ session: MeetingSession) -> String {
-        "\(startedLabel(session)) · \(durationLabel(session))"
-    }
-
-    private func startedLabel(_ session: MeetingSession) -> String {
-        Date(timeIntervalSince1970: session.startedAt)
-            .formatted(date: .abbreviated, time: .shortened)
+    private func metaLine(_ session: MeetingSession) -> String {
+        let date = Date(timeIntervalSince1970: session.startedAt)
+        var line = "\(Self.dayTitle(session.startedAt)) at \(date.formatted(date: .omitted, time: .shortened)), "
+        line += durationLabel(session)
+        if session.notePath != nil { line += ". In Obsidian" }
+        if session.summaryEdited == true { line += ". Edited by you" }
+        return line
     }
 
     private func durationLabel(_ session: MeetingSession) -> String {
-        guard let endedAt = session.endedAt else {
-            return session.status == "recording" ? "recording" : "not finished"
-        }
+        guard let endedAt = session.endedAt else { return "Not finished" }
         let minutes = Int((endedAt - session.startedAt) / 60)
-        if minutes < 1 { return "under a minute" }
-        return minutes < 60 ? "\(minutes)m" : "\(minutes / 60)h \(minutes % 60)m"
-    }
-
-    private func summaryPreview(_ session: MeetingSession) -> String {
-        for block in MeetingSummaryMarkdown.blocks(session.summary ?? "") {
-            switch block {
-            case .bullet(let text), .paragraph(let text): return text
-            case .heading: continue
-            }
-        }
-        return session.status == "recording" ? "Recording now" : "No summary yet"
-    }
-
-    private func timestamp(_ seconds: Double) -> String {
-        let total = max(0, Int(seconds.rounded()))
-        return String(format: "%02d:%02d", total / 60, total % 60)
-    }
-
-    private func meetingStatusLabel(_ status: String) -> String {
-        switch status {
-        case "needs_vault": return "Saved locally"
-        case "summary_failed": return "Summary needs retry"
-        case "recording": return "Recording"
-        case "ended": return "Ended"
-        default: return status.capitalized
-        }
+        if minutes < 1 { return "Under a minute" }
+        return minutes < 60 ? "\(minutes) min" : "\(minutes / 60) h \(minutes % 60) min"
     }
 }
 

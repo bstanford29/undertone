@@ -29,6 +29,7 @@ _NOTE_TAG = re.compile(r"\[\s*n(\d{1,3})\s*\]", re.IGNORECASE)
 _BULLET = re.compile(r"^(\s*(?:[-*•]|\d+\.)\s+)(.*)$")
 _HEADING = re.compile(r"^\s*#{1,6}\s+(.*?)\s*$")
 _WORD = re.compile(r"[^\W_]+(?:'[^\W_]+)?")
+_MINE = re.compile(r"^(?:you|me|i)\b", re.IGNORECASE)
 _NOTHING = {"none noted", "none"}
 _STOPWORDS = frozenset(
     "a about after all also an and any are as at be because been but by can could did do does for from "
@@ -160,6 +161,32 @@ def link_summary(
             "section": section, "text": text, "note": note, "sources": sources[:MAX_SOURCES],
         })
     return "\n".join(lines).strip(), links
+
+
+def action_items(summary: str) -> list[str]:
+    """The bullets under "Action items", as the summary reads now."""
+    items: list[str] = []
+    inside = False
+    for line in (summary or "").splitlines():
+        heading = _HEADING.match(line)
+        if heading:
+            inside = heading.group(1).casefold() == "action items"
+            continue
+        bullet = _BULLET.match(line)
+        if inside and bullet:
+            text = bullet.group(2).strip()
+            if text and text.casefold().strip(" .") not in _NOTHING:
+                items.append(text)
+    return items
+
+
+def todos(summary: str, done: list[str]) -> list[dict[str, Any]]:
+    """To-dos with their state. ``mine`` marks the ones the summary gives to "You"."""
+    finished = {item.casefold() for item in done}
+    return [
+        {"text": text, "done": text.casefold() in finished, "mine": bool(_MINE.match(text))}
+        for text in action_items(summary)
+    ]
 
 
 def clean_text(text: str | None) -> str:

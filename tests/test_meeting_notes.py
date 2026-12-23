@@ -162,6 +162,26 @@ class ServiceLinkTests(MeetingFixture):
         self.assertEqual(ended["chunks"][0]["text"], "Um, the launch moves to March")
         self.assertEqual(ended["chunks"][0]["clean_text"], "The launch moves to March")
 
+    def test_todos_can_be_ticked_and_gathered(self):
+        service = self.service()
+        first = service.start("First")["session_id"]
+        second = service.start("Second")["session_id"]
+        service.update(first, summary="## Key points\n- You talk\n## Action items\n- You send v4.\n- Priya replies.")
+        service.update(second, summary="## Action items\n- None noted.")
+        self.assertEqual([item["text"] for item in service.open_todos()], ["You send v4."])
+        ticked = service.set_todo(first, "You send v4.", True)
+        self.assertEqual(ticked["todos"], [
+            {"text": "You send v4.", "done": True, "mine": True},
+            {"text": "Priya replies.", "done": False, "mine": False},
+        ])
+        self.assertIn("- You send v4.", ticked["summary"])
+        self.assertEqual(service.open_todos(), [])
+        service.set_todo(first, "You send v4.", False)
+        self.assertEqual(service.open_todos()[0]["title"], "First")
+        for bad in (("Not there", True), ("You send v4.", 1)):
+            with self.assertRaises(ValueError):
+                service.set_todo(first, *bad)
+
     def test_older_or_damaged_links_read_as_none(self):
         service = self.linked_service()
         session_id = service.start("Old")["session_id"]
