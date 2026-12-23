@@ -578,10 +578,10 @@ struct MeetingView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(todo.text)
+            .accessibilityLabel(detail == nil ? todo.text : todo.promise)
             .accessibilityValue(todo.done ? "Done" : "Not done")
             VStack(alignment: .leading, spacing: 1) {
-                Text(todo.text)
+                Text(detail == nil ? todo.text : todo.promise)
                     .font(.system(size: 16))
                     .strikethrough(todo.done)
                     .foregroundStyle(todo.done ? Theme.secondary : Theme.ink)

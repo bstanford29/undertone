@@ -152,6 +152,18 @@ final class MeetingPageTests: XCTestCase {
         XCTAssertEqual(model.currentSession?.todos?.first { $0.text == text }?.done, true)
     }
 
+    func testPromisesDropTheRepeatedYou() {
+        func promise(_ text: String, mine: Bool = true) -> String {
+            MeetingTodo(text: text, done: false, mine: mine).promise
+        }
+        XCTAssertEqual(promise("You send v4 to Priya."), "Send v4 to Priya.")
+        XCTAssertEqual(promise("You will call the school."), "Call the school.")
+        XCTAssertEqual(promise("You offered to send another email."), "Send another email.")
+        XCTAssertEqual(promise("Your draft goes to Priya."), "Your draft goes to Priya.")
+        XCTAssertEqual(promise("You"), "You")
+        XCTAssertEqual(promise("You guys book a room.", mine: false), "You guys book a room.")
+    }
+
     func testSessionDecodesLinksAndToDosAndToleratesNone() throws {
         let data = Data(#"""
         {"session_id":"a","started_at":1,"status":"ended",

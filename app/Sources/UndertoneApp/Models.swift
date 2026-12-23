@@ -172,6 +172,17 @@ struct MeetingTodo: Codable, Equatable, Identifiable, Sendable {
 
     var id: String { (sessionID ?? "") + "\n" + text }
 
+    /// For the list headed "You said you would": "You will send v4" reads as
+    /// "Send v4". Only the wording on screen changes, never the stored text.
+    var promise: String {
+        guard mine, let opening = text.range(
+            of: #"^you\s+(?:(?:will|need to|have to|agreed to|offered to|promised to|said you would)\s+)?"#,
+            options: [.regularExpression, .caseInsensitive]) else { return text }
+        let rest = text[opening.upperBound...]
+        guard let first = rest.first else { return text }
+        return first.uppercased() + rest.dropFirst()
+    }
+
     enum CodingKeys: String, CodingKey {
         case text, done, mine, sessionID = "session_id", title, startedAt = "started_at"
     }
