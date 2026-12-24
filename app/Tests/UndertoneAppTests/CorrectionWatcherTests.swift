@@ -16,7 +16,13 @@ private final class ScriptedCorrectionFields: CorrectionFieldReading {
         self.observations = observations
     }
 
-    func beginReading(_ target: TargetSnapshot) { readingLog.append("begin") }
+    /// Answers to `beginReading`, in order. The last one repeats.
+    var readingResults = ["asked"]
+    func beginReading(_ target: TargetSnapshot) -> String {
+        readingLog.append("begin")
+        return readingResults.count > 1 ? readingResults.removeFirst() : readingResults[0]
+    }
+    func unreadableReason(in appBundleID: String) -> String { "fixture" }
     func endReading() { readingLog.append("end") }
     func correctionAnchor(for target: TargetSnapshot) -> CorrectionFieldAnchor? { initialAnchor }
     func correctionReferenceIsRetired(_ target: TargetSnapshot) -> Bool { retired }
@@ -246,6 +252,20 @@ final class CorrectionWatcherTests: XCTestCase {
         let cleared = await run([nil, field("Nora\n", newElement: true), field("\n", newElement: true),
                                  field("Zelvoriax\n", newElement: true)], target: missing, noAnchor: true)
         XCTAssertTrue(cleared.isEmpty)
+    }
+
+    func testAFailedRequestToReadIsMadeAgainAndAnAnsweredOneIsNot() async {
+        for (results, begins) in [(["not_in_front", "not_in_front", "asked"], 3), (["asked"], 1), (["not_needed"], 1)] {
+            let reader = ScriptedCorrectionFields(anchor: nil, observations: [nil])
+            reader.readingResults = results
+            let watcher = EditWatcher(inserter: reader, interval: .milliseconds(3), duration: .milliseconds(200),
+                                      stability: .milliseconds(2), recovery: .milliseconds(100))
+            let missing = TargetSnapshot(bundleID: "fixture.app", element: nil, value: nil, selectedText: nil, selectedRange: nil)
+            watcher.start(rowID: 1, produced: "Nora", target: missing, knownTerms: []) { _, _, _ in }
+            try? await Task.sleep(for: .milliseconds(180))
+            XCTAssertEqual(reader.readingLog.filter { $0 == "begin" }.count, begins, "\(results)")
+            XCTAssertEqual(reader.readingLog.last, "end")
+        }
     }
 
     func testReadingEndsWithTheWatchAndNeverEndsTheNextOne() async {

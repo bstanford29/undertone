@@ -115,7 +115,8 @@ final class EditWatcher {
         let initialReceipt = target.element == nil ? nil : InsertionReceipt.make(rowID: rowID, produced: produced, target: target)
         let originalAnchor = inserter.correctionAnchor(for: target)
         Self.logger.notice("correction identity: row=\(rowID, privacy: .public) anchor_available=\(originalAnchor != nil, privacy: .public)")
-        inserter.beginReading(target)
+        let firstReading = inserter.beginReading(target)
+        Self.logger.notice("correction reading: row=\(rowID, privacy: .public) result=\(firstReading, privacy: .public)")
         task = Task { [weak self] in
             guard let self else { return }
             // A cancelled watch was ended by `cancel`, and a new one may be reading.
@@ -133,6 +134,7 @@ final class EditWatcher {
             // startup window. Chromium apps need over two seconds to build
             // their accessibility tree after the first request for it.
             let recoveryDeadline = min(deadline, startedAt + self.recovery)
+            var reading = firstReading
             var baseline = initialReceipt
             var watchedTarget = target
             var lastObservedValue = initialReceipt?.expectedValue
@@ -164,7 +166,17 @@ final class EditWatcher {
                       let element = observation.target.element, let value = observation.target.value else {
                     stableEdit = nil
                     if !paused { self.log("watch_paused_unavailable", rowID: rowID); paused = true }
+                    // The app may have been busy, or not yet in front, at the first request.
+                    if baseline == nil, reading != "asked", reading != "not_needed" {
+                        let retried = self.inserter.beginReading(target)
+                        if retried != reading {
+                            reading = retried
+                            Self.logger.notice("correction reading: row=\(rowID, privacy: .public) result=\(retried, privacy: .public)")
+                        }
+                    }
                     if baseline == nil && ContinuousClock.now >= recoveryDeadline {
+                        let reason = self.inserter.unreadableReason(in: appBundleID)
+                        Self.logger.notice("correction reading: row=\(rowID, privacy: .public) unreadable=\(reason, privacy: .public)")
                         self.log("snapshot_recovery_rejected", rowID: rowID)
                         return
                     }
