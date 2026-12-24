@@ -129,7 +129,7 @@ Two weeks of daily use. Compare history tables. Proof: daily use, no paste fallb
 
 ### Phase 13. Clean up more, and learn from history
 - Task 1, done: stronger cleanup, a switch per kind of clutter, and a list of what was taken out (#41).
-- Task 2: a nightly review (`engine/undertone/review.py`) reads new dictations with a larger local model and suggests misheard names and terms. The user approves each one.
+- Task 2: a nightly review (`engine/undertone/review.py`) reads new dictations with a larger local model and suggests misheard names and terms. The user approves each one. A dictation the model cannot finish is skipped, so one of them never ends the review.
 - Tried and dropped: learning filler habits and putting them in the cleanup prompt. On 240 studied and 40 held-back real dictations, naming "like" and "so" as this speaker's fillers removed no more of them, and the synthetic cases fell from 42 to 40 of 50. Examples of the speaker's own corrections fell to 38.
 - Tried and dropped: showing cleanup the last dictations into the same app. On 357 real dictations it fixed no names, left slightly more clutter, and once typed 14 words in a row from the earlier dictation. The synthetic cases fell from 42 to 37 of 50.
 - Task 3: the text around the cursor and the earlier units of a live dictation reach the model the same way. Output that copies six words in a row from there, where half were not said, is now cleaned again without the context.

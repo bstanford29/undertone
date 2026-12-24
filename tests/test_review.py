@@ -30,7 +30,7 @@ class ReviewTests(unittest.TestCase):
     def add(self, raw, app="test.app"):
         return history.record(raw, raw, 0, 0, 0, 0, "type", 1.0, app_bundle_id=app)
 
-    def fake_model(self, system, raw, model, url, keep_alive, context=None, num_ctx=None):
+    def fake_model(self, system, raw, model, url, keep_alive, context=None, num_ctx=None, num_predict=None):
         self.calls.append((system, raw, model, keep_alive))
         if system == review.CONFIRM_PROMPT:
             yield json.dumps({"misheard": self.agrees})
@@ -143,6 +143,53 @@ class ReviewTests(unittest.TestCase):
                 reviewer.run_once(asked=True)
         read = {raw for system, raw, _, _ in self.calls if system != review.CONFIRM_PROMPT}
         self.assertEqual(len(read), 60)
+
+    def test_one_dictation_the_model_cannot_finish_does_not_end_the_review(self):
+        self.fill()
+
+        def stuck_on_one(system, raw, *args, **kwargs):
+            if system != review.CONFIRM_PROMPT and "number 7 " in raw:
+                yield "{"
+                raise TimeoutError("Ollama stream exceeded 60 seconds")
+            yield from self.fake_model(system, raw, *args, **kwargs)
+
+        reviewer = review.Reviewer(lambda: False)
+        with patch.object(cleanup, "_stream_ollama", side_effect=stuck_on_one):
+            self.assertEqual(reviewer.run_once(asked=True), "found")
+            self.assertEqual(review.learned()["last_review"]["studied"], 29)
+            reviewer.run_once(asked=True)
+        self.assertEqual(review.learned()["last_review"]["studied"], 0)  # not tried again every night
+
+    def test_a_stuck_model_ends_the_review(self):
+        self.fill()
+        with patch.object(cleanup, "_stream_ollama", side_effect=TimeoutError) as asked:
+            self.assertEqual(review.Reviewer(lambda: False).run_once(asked=True), "error")
+        self.assertEqual(asked.call_count, review.MAX_TIMEOUTS_IN_A_ROW)
+        self.assertTrue(review.due(time.time() + 7200))
+
+    def test_a_second_question_that_times_out_is_not_a_yes(self):
+        self.fill()
+
+        def stuck(system, *args, **kwargs):
+            if system == review.CONFIRM_PROMPT:
+                raise TimeoutError
+            yield from self.fake_model(system, *args, **kwargs)
+
+        with patch.object(cleanup, "_stream_ollama", side_effect=stuck):
+            self.assertEqual(review.run()["outcome"], "nothing_new")
+
+    def test_the_answer_length_is_capped(self):
+        with patch.object(cleanup, "_ollama_opener", side_effect=ConnectionError), \
+                patch.object(cleanup, "_ollama_request", wraps=cleanup._ollama_request) as request:
+            with self.assertRaises(ConnectionError):
+                review.find_misheard("Ask Valora", [], config.load_config())
+            with self.assertRaises(ConnectionError):
+                list(cleanup._stream_ollama("system", "raw", "m", "http://localhost:11434"))
+        self.assertEqual([call.args[8] for call in request.call_args_list], [review.MAX_ANSWER_TOKENS, None])
+        body = json.loads(cleanup._ollama_request("s", "r", "m", "http://localhost:11434", -1, None, 4096, True, 512).data)
+        self.assertEqual(body["options"]["num_predict"], 512)
+        body = json.loads(cleanup._ollama_request("s", "r", "m", "http://localhost:11434", -1, None, 4096, True).data)
+        self.assertNotIn("num_predict", body["options"])
 
     def test_a_small_backlog_is_still_due(self):
         self.fill()

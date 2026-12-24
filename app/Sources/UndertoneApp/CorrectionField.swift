@@ -53,8 +53,11 @@ struct CorrectionFieldObservation {
 
 protocol CorrectionFieldReading: AnyObject {
     /// Asks an app that hides its text fields to show them until `endReading`.
-    @MainActor func beginReading(_ target: TargetSnapshot)
+    /// Returns what happened, for the log: a fixed word, never text.
+    @MainActor func beginReading(_ target: TargetSnapshot) -> String
     @MainActor func endReading()
+    /// Why no text field can be read now, for the log: fixed words, never text.
+    @MainActor func unreadableReason(in appBundleID: String) -> String
     @MainActor func correctionAnchor(for target: TargetSnapshot) -> CorrectionFieldAnchor?
     @MainActor func correctionReferenceIsRetired(_ target: TargetSnapshot) -> Bool
     /// nil means the original app or its focused readable field is unavailable.
@@ -68,22 +71,45 @@ extension InsertionController: CorrectionFieldReading {
     /// the watch lasts, so it never changes how a dictation is inserted.
     private static let manualAccessibility = "AXManualAccessibility"
 
-    @MainActor func beginReading(_ target: TargetSnapshot) {
+    @MainActor func beginReading(_ target: TargetSnapshot) -> String {
         endReading()
         // An app whose field was readable already needs nothing.
-        guard target.element == nil, let app = NSWorkspace.shared.frontmostApplication,
-              app.bundleIdentifier == target.bundleID,
-              app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+        guard target.element == nil else { return "not_needed" }
+        guard let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == target.bundleID,
+              app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return "not_in_front" }
         let application = AXUIElementCreateApplication(app.processIdentifier)
         _ = AXUIElementSetMessagingTimeout(application, 0.25)
-        guard AXUIElementSetAttributeValue(application, Self.manualAccessibility as CFString, kCFBooleanTrue) == .success else { return }
+        let result = AXUIElementSetAttributeValue(application, Self.manualAccessibility as CFString, kCFBooleanTrue)
+        guard result == .success else { return "refused_\(result.rawValue)" }
         appReadForCorrections = application
+        return "asked"
     }
 
     @MainActor func endReading() {
         guard let application = appReadForCorrections else { return }
         appReadForCorrections = nil
         _ = AXUIElementSetAttributeValue(application, Self.manualAccessibility as CFString, kCFBooleanFalse)
+    }
+
+    @MainActor func unreadableReason(in appBundleID: String) -> String {
+        guard let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == appBundleID else {
+            return "not_in_front"
+        }
+        let application = AXUIElementCreateApplication(app.processIdentifier)
+        _ = AXUIElementSetMessagingTimeout(application, 0.25)
+        var focused: CFTypeRef?
+        let result = AXUIElementCopyAttributeValue(application, kAXFocusedUIElementAttribute as CFString, &focused)
+        guard result == .success, let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else {
+            return "no_focus_\(result.rawValue)"
+        }
+        let element = focused as! AXUIElement
+        _ = AXUIElementSetMessagingTimeout(element, 0.25)
+        defer { _ = AXUIElementSetMessagingTimeout(element, 0) }
+        var role: CFTypeRef?
+        _ = AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role)
+        // Only roles macOS itself defines, so no app can put its own words here.
+        let known = [kAXTextAreaRole, kAXTextFieldRole, kAXWindowRole, kAXGroupRole, kAXButtonRole, "AXWebArea"]
+        return "focus_\((role as? String).flatMap { known.contains($0) ? $0 : nil } ?? "other")"
     }
 
     @MainActor func correctionAnchor(for target: TargetSnapshot) -> CorrectionFieldAnchor? {
