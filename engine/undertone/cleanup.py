@@ -261,6 +261,7 @@ def _ollama_request(
     context: dict[str, str] | None,
     num_ctx: int,
     stream: bool,
+    num_predict: int | None = None,
 ) -> urllib.request.Request:
     endpoint = _local_ollama_endpoint(ollama_url)
     body = {
@@ -274,6 +275,8 @@ def _ollama_request(
             {"role": "user", "content": _chat_user_content(raw, context)},
         ],
     }
+    if num_predict is not None:
+        body["options"]["num_predict"] = num_predict
     return urllib.request.Request(
         endpoint,
         json.dumps(body).encode("utf-8"),
@@ -325,10 +328,11 @@ def _stream_ollama(
     keep_alive: Any = DEFAULT_KEEP_ALIVE,
     context: dict[str, str] | None = None,
     num_ctx: int = DEFAULT_NUM_CTX,
+    num_predict: int | None = None,
 ) -> Iterator[str]:
     """Yield Ollama ``message.content`` deltas until the stream reports done."""
     req = _ollama_request(
-        system_prompt, raw, model, ollama_url, keep_alive, context, num_ctx, True
+        system_prompt, raw, model, ollama_url, keep_alive, context, num_ctx, True, num_predict
     )
     started = time.monotonic()
     with _ollama_opener().open(req, timeout=60) as resp:
