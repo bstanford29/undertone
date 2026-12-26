@@ -20,6 +20,13 @@ tests exercise cleanup guards, streaming, local storage, socket requests, and
 failure handling with synthetic fixtures and fake model responses. Build-script
 tests use fake signing and compiler commands. No signed app is built or installed.
 
+`tests/test_no_lost_words.py` breaks the speech model, the cleanup model and the
+audio stream on purpose, then checks that every word said comes back or that the app
+shows a problem. Its `KNOWN_GAPS` list names the cases that already lose, change or
+repeat words, by cause and size. They show as skipped, but they do run: a gap that
+grows, shrinks or closes fails the check until the list is updated. The check covers
+dictation only, not meetings or command mode, and its speech and cleanup models are fakes.
+
 `requirements-test.txt` contains only test imports and their supporting libraries.
 It omits MLX speech engines and model weights. Shared dependency minimums follow
 `pyproject.toml`; these are compatible ranges, not a dependency lock. Model Hub
